@@ -164,7 +164,7 @@ rep(M, "setContent { ProFileManagerTheme { AppRoot() } }", '''setContent {
             ProFileManagerTheme(darkTheme = dark) { AppRoot() }
         }''')
 rep(M, "repo.listDirectory(currentPath, false,", "repo.listDirectory(currentPath, app.settingsRepository.settingsFlow.first().showHiddenFiles,")
-rep(M, "selectedPaths.toList(), 30)", "selectedPaths.toList(), app.settingsRepository.settingsFlow.first().trashRetentionDays)")
+rep(M, "selectedPaths.toList(), 30)", "selectedPaths.value.toList(), app.settingsRepository.settingsFlow.first().trashRetentionDays)")
 rep(M, "listOf(item.path), 30)", "listOf(item.path), app.settingsRepository.settingsFlow.first().trashRetentionDays)")
 
 # ---- semantic search: multilingual model (Arabic) ----
@@ -208,6 +208,22 @@ if k:
             "import kotlinx.coroutines.launch",
             "import kotlinx.coroutines.flow.first\nimport kotlinx.coroutines.launch"
         )
+
+# ---- fix Kotlin compilation errors from Build #4 ----
+rep("MainActivity.kt", "selectedPaths.toList()", "selectedPaths.value.toList()")
+
+k = key("FilesScreen.kt")
+if k:
+    files[k], _ = re.subn(
+        r"Card\(\s*Modifier\.fillMaxWidth\(\),\s*shape = RoundedCornerShape\(12\.dp\),\s*onClick = \{",
+        "Card(\n                onClick = {",
+        files[k], count=1
+    )
+    files[k], _ = re.subn(
+        r"(onClick = \{.*?\n\s*}\s*)\n\s*\) \{\s*\n\s*Row\(",
+        r"\1,\n                modifier = Modifier.fillMaxWidth(),\n                shape = RoundedCornerShape(12.dp)\n            ) {\n                Row(",
+        files[k], count=1, flags=re.S
+    )
 
 # remove dummy test
 k = key("PerceptualHashTest.kt")
