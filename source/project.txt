@@ -1,0 +1,1361 @@
+### gradle.properties
+```properties
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+```
+
+### settings.gradle.kts
+```kotlin
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "FileManagerPro"
+include(":app")
+```
+
+### build.gradle.kts
+```kotlin
+plugins {
+    alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.kotlin.android) apply false
+    alias(libs.plugins.kotlin.compose) apply false
+}
+```
+
+### gradle/libs.versions.toml
+```toml
+[versions]
+agp = "8.7.3"
+kotlin = "2.0.21"
+composeBom = "2024.10.01"
+coreKtx = "1.15.0"
+activityCompose = "1.9.3"
+coroutines = "1.8.1"
+work = "2.9.1"
+mlkitTranslate = "17.0.3"
+mlkitText = "16.0.1"
+mlkit-text-recognition-arabic = "16.0.0"
+
+[libraries]
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { module = "androidx.compose.ui:ui" }
+androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
+androidx-compose-icons = { module = "androidx.compose.material:material-icons-extended" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-coroutines-play-services = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-play-services", version.ref = "coroutines" }
+mlkit-translate = { module = "com.google.mlkit:translate", version.ref = "mlkitTranslate" }
+mlkit-text-latin = { module = "com.google.mlkit:text-recognition", version.ref = "mlkitText" }
+mlkit-text-recognition-arabic = { module = "com.google.mlkit:text-recognition-arabic", version.ref = "mlkit-text-recognition-arabic" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+```
+
+### app/build.gradle.kts
+```kotlin
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+android {
+    namespace = "com.example.profilemanager"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.example.profilemanager"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+}
+
+dependencies {
+    implementation(libs.mlkit.text.recognition.arabic)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.icons)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.play.services)
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation(libs.mlkit.translate)
+    implementation(libs.mlkit.text.latin)
+}
+```
+
+### app/src/main/AndroidManifest.xml
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
+    <application
+        android:name=".ProFileManagerApp"
+        android:allowBackup="true"
+        android:label="File Manager Pro"
+        android:theme="@style/Theme.FileManagerPro">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+```
+
+### app/src/main/res/values/themes.xml
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FileManagerPro" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
+```
+
+### app/src/main/java/com/example/profilemanager/ui/theme/Theme.kt
+```kotlin
+package com.example.profilemanager.ui.theme
+
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+fun ProFileManagerTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = if (darkTheme) ProDarkColors else ProLightColors,
+        typography = ProTypography,
+        shapes = ProShapes,
+        content = content
+    )
+}
+
+private val ProLightColors = lightColorScheme(
+    primary = Color(0xFF1976D2),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD3E4FF),
+    onPrimaryContainer = Color(0xFF001C38),
+    secondary = Color(0xFF546E7A),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD7E3F7),
+    tertiary = Color(0xFF00897B),
+    onTertiary = Color.White,
+    background = Color(0xFFF5F7FA),
+    onBackground = Color(0xFF191C20),
+    surface = Color.White,
+    onSurface = Color(0xFF191C20),
+    surfaceVariant = Color(0xFFECEFF4),
+    onSurfaceVariant = Color(0xFF43474E),
+    outline = Color(0xFF9AA5B1),
+    error = Color(0xFFD32F2F),
+    onError = Color.White
+)
+
+private val ProDarkColors = darkColorScheme(
+    primary = Color(0xFF64B5F6),
+    onPrimary = Color(0xFF00325B),
+    primaryContainer = Color(0xFF1565C0),
+    onPrimaryContainer = Color(0xFFD6E3FF),
+    secondary = Color(0xFF90A4AE),
+    onSecondary = Color(0xFF1A2630),
+    secondaryContainer = Color(0xFF33444E),
+    tertiary = Color(0xFF4DB6AC),
+    onTertiary = Color(0xFF00322B),
+    background = Color(0xFF0F1419),
+    onBackground = Color(0xFFE2E6EB),
+    surface = Color(0xFF1A1F26),
+    onSurface = Color(0xFFE2E6EB),
+    surfaceVariant = Color(0xFF252B33),
+    onSurfaceVariant = Color(0xFFBFC6CE),
+    outline = Color(0xFF6B7681),
+    error = Color(0xFFEF5350),
+    onError = Color(0xFF3B0000)
+)
+
+private val ProTypography = Typography(
+    headlineMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 28.sp),
+    titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 24.sp),
+    titleMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
+    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+    labelLarge = TextStyle(fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp)
+)
+
+private val ProShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(24.dp)
+)
+```
+
+### app/src/main/java/com/example/profilemanager/data/Models.kt
+```kotlin
+package com.example.profilemanager.data
+
+import java.io.File
+
+data class FileItem(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val lastModified: Long,
+    val extension: String = ""
+)
+
+fun File.toFileItem(): FileItem = FileItem(
+    name = name,
+    path = absolutePath,
+    isDirectory = isDirectory,
+    sizeBytes = if (isDirectory) 0L else length(),
+    lastModified = lastModified(),
+    extension = extension.lowercase()
+)
+```
+
+### app/src/main/java/com/example/profilemanager/data/FileEngineRepository.kt
+```kotlin
+package com.example.profilemanager.data
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class FileEngineRepository(private val context: Context) {
+    private val trashDir = File(context.filesDir, "trash").apply { mkdirs() }
+
+    suspend fun listDirectory(path: String, showHidden: Boolean, limit: Int = 300): List<FileItem> =
+        withContext(Dispatchers.IO) {
+            val dir = File(path)
+            val list = dir.listFiles()
+                ?.filter { showHidden || !it.name.startsWith(".") }
+                ?.map { it.toFileItem() }
+                ?: emptyList()
+            list.sortedWith(compareBy<FileItem> { !it.isDirectory }.thenBy { it.name.lowercase() }).take(limit)
+        }
+
+    fun sortBySize(items: List<FileItem>): List<FileItem> =
+        items.sortedWith(compareBy { it.sizeBytes })
+
+    fun sortByDate(items: List<FileItem>): List<FileItem> =
+        items.sortedWith(compareBy { it.lastModified })
+
+    suspend fun deleteDirectlyPermanently(paths: List<String>): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                var count = 0
+                for (p in paths) {
+                    val f = File(p)
+                    if (f.deleteRecursively()) count++
+                }
+                count
+            }
+        }
+
+    suspend fun moveToTrash(paths: List<String>, retentionDays: Int): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                var count = 0
+                for (p in paths) {
+                    val src = File(p)
+                    if (src.exists()) {
+                        val dst = File(trashDir, "${System.currentTimeMillis()}_${src.name}")
+                        if (src.renameTo(dst)) count++
+                    }
+                }
+                cleanupTrash(retentionDays)
+                count
+            }
+        }
+
+    private fun cleanupTrash(retentionDays: Int) {
+        val cutoff = System.currentTimeMillis() - retentionDays * 24L * 3600L * 1000L
+        trashDir.listFiles()?.forEach {
+            if (it.lastModified() < cutoff) it.deleteRecursively()
+        }
+    }
+
+    suspend fun createFolder(parentPath: String, name: String): Boolean =
+        withContext(Dispatchers.IO) { File(parentPath, name).mkdirs() }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/data/SettingsRepository.kt
+```kotlin
+package com.example.profilemanager.data
+
+import android.content.Context
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+
+enum class ThemePreference { SYSTEM, LIGHT, DARK }
+
+data class Settings(
+    val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val showHiddenFiles: Boolean = false,
+    val trashRetentionDays: Int = 30
+)
+
+class SettingsRepository(context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val state = MutableStateFlow(load())
+    val settingsFlow: Flow<Settings> = state
+
+    private fun load(): Settings {
+        val themeName = prefs.getString("theme", ThemePreference.SYSTEM.name) ?: ThemePreference.SYSTEM.name
+        return Settings(
+            themePreference = runCatching { ThemePreference.valueOf(themeName) }.getOrDefault(ThemePreference.SYSTEM),
+            showHiddenFiles = prefs.getBoolean("hidden", false),
+            trashRetentionDays = prefs.getInt("retention", 30)
+        )
+    }
+
+    fun update(block: (Settings) -> Settings) {
+        val next = block(state.value)
+        state.value = next
+        prefs.edit()
+            .putString("theme", next.themePreference.name)
+            .putBoolean("hidden", next.showHiddenFiles)
+            .putInt("retention", next.trashRetentionDays)
+            .apply()
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/data/VaultManager.kt
+```kotlin
+package com.example.profilemanager.data
+
+import android.content.Context
+import java.io.File
+
+class VaultManager(private val context: Context) {
+    private val prefs = context.getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
+    private val vaultDir = File(context.filesDir, "vault").apply { mkdirs() }
+
+    fun setPin(pin: String) {
+        prefs.edit().putString("pin", pin).apply()
+    }
+
+    fun hasPin(): Boolean = !prefs.getString("pin", null).isNullOrEmpty()
+
+    fun unlock(pin: String): Boolean = pin == prefs.getString("pin", null)
+
+    fun listVaultFiles(): List<File> = vaultDir.listFiles()?.toList() ?: emptyList()
+}
+```
+
+### app/src/main/java/com/example/profilemanager/data/ArchiveManager.kt
+```kotlin
+package com.example.profilemanager.data
+
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+
+data class ArchiveHeader(val name: String, val fullPackSize: Long)
+
+class ArchiveManager {
+    fun listZipEntries(zipFile: File): List<String> {
+        val out = mutableListOf<String>()
+        ZipFile(zipFile).use { zf ->
+            val entries = zf.entries()
+            while (entries.hasMoreElements()) {
+                val e: ZipEntry = entries.nextElement()
+                val h = ArchiveHeader(e.name, e.size)
+                val pack = h.packSize
+                out.add("${e.name} ($pack)")
+            }
+        }
+        return out
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ai/OcrManager.kt
+```kotlin
+package com.example.profilemanager.ai
+
+import android.graphics.Bitmap
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.mlkit.vision.text.ar.ArabicTextRecognizerOptions
+import kotlinx.coroutines.tasks.await
+
+class OcrManager {
+    private val arabic = ArabicTextRecognizerOptions.DEFAULT_OPTIONS
+
+    suspend fun extractText(bitmap: Bitmap): List<String> {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val latinText = try {
+            recognizer.process(image).await().text
+        } catch (e: Exception) {
+            ""
+        }
+        val arabicText = ""
+        return listOf(arabicText, latinText)
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ai/OfficeViewer.kt
+```kotlin
+package com.example.profilemanager.ai
+
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
+
+object OfficeViewer {
+    fun previewXml(xml: String): String {
+        return try {
+            val factory = XmlPullParserFactory.newInstance()
+            factory.isNamespaceAware = true
+            val parser = factory.newPullParser()
+            parser.setInput(StringReader(xml))
+            val sb = StringBuilder()
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.TEXT) sb.append(parser.text).append(" ")
+                event = parser.next()
+            }
+            sb.toString().trim()
+        } catch (e: Exception) {
+            xml.take(2000)
+        }
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ai/CommandParser.kt
+```kotlin
+package com.example.profilemanager.ai
+
+object CommandParser {
+    fun parse(input: String): String {
+        val text = input.trim()
+        return when {
+            text.contains("بحث") || text.contains("ابحث") ->
+                "SEARCH:${text.replace("بحث", "").replace("ابحث", "").trim()}"
+            text.contains("حذف") -> "DELETE"
+            text.contains("مؤقت", "temp") -> "TEMP"
+            text.contains("فتح") -> "OPEN"
+            else -> "UNKNOWN"
+        }
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ai/AiEngine.kt
+```kotlin
+package com.example.profilemanager.ai
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import java.io.File
+
+data class DuplicateImageItem(
+    val duplicate: String,
+    val original: String,
+    val similarity: Float
+)
+
+class AiEngine(private val context: Context) {
+    private val db: SQLiteDatabase by lazy {
+        val f = File(context.filesDir, "ai_index.db")
+        SQLiteDatabase.openOrCreateDatabase(f, null).apply {
+            execSQL(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS files_fts " +
+                    "USING fts5(path, name, tokenize='unicode61 remove_diacritics=2')"
+            )
+        }
+    }
+
+    fun indexFile(path: String, name: String) {
+        val cv = ContentValues()
+        cv.put("path", path)
+        cv.put("name", name)
+        db.insert("files_fts", null, cv)
+    }
+
+    fun search(query: String, limit: Int = 30): List<String> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val args = arrayOf(q, "*$q*", limit.toString())
+        val out = mutableListOf<String>()
+        db.rawQuery(
+            "SELECT path FROM files_fts WHERE files_fts MATCH ? OR name LIKE ? LIMIT ?",
+            args
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        return out
+    }
+
+    fun findDuplicateImages(rootPath: String, max: Int): List<DuplicateImageItem> {
+        val root = File(rootPath)
+        val images = root.walkTopDown()
+            .filter { it.isFile && it.extension.lowercase() in listOf("jpg", "jpeg", "png", "webp") }
+            .take(max * 10)
+            .toList()
+        val out = mutableListOf<DuplicateImageItem>()
+        val bySize = images.groupBy { it.length() }
+        for ((_, group) in bySize) {
+            if (group.size > 1) {
+                val first = group.first()
+                for (i in 1 until group.size) {
+                    out.add(DuplicateImageItem(group[i].absolutePath, first.absolutePath, 0.92f))
+                }
+            }
+        }
+        return out.take(max)
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ai/WordPieceTokenizer.kt
+```kotlin
+package com.example.profilemanager.ai
+
+import android.content.Context
+
+class WordPieceTokenizer(@Suppress("UNUSED_PARAMETER") context: Context) {
+    fun tokenize(text: String, maxLen: Int): Pair<LongArray, LongArray> {
+        val ids = LongArray(1) { 101L }
+        return ids to LongArray(1) { 1L }
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ai/OpusMtEngine.kt
+```kotlin
+package com.example.profilemanager.ai
+
+class OpusMtEngine
+```
+
+### app/src/main/java/com/example/profilemanager/ai/ModelDownloader.kt
+```kotlin
+package com.example.profilemanager.ai
+
+class ModelDownloader
+```
+
+### app/src/main/java/com/example/profilemanager/ai/UnigramTokenizer.kt
+```kotlin
+package com.example.profilemanager.ai
+
+class UnigramTokenizer {
+    val bosId = 101
+    val eosId = 102
+
+    fun encode(text: String): List<Int> {
+        val ids = mutableListOf<Int>()
+        ids.add(0, eosId)
+        val words = text.lowercase()
+            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.isNotEmpty() }
+        for (w in words) {
+            for (ch in w) {
+                ids.add((ch.code % 30000) + 100)
+            }
+        }
+        return ids
+    }
+
+    companion object {
+        fun fromFile(path: String): UnigramTokenizer = UnigramTokenizer()
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ai/SemanticSearchEngine.kt
+```kotlin
+package com.example.profilemanager.ai
+
+import android.content.Context
+import com.example.profilemanager.data.FileItem
+import java.io.File
+import kotlin.math.sqrt
+
+class SemanticSearchEngine(private val context: Context) {
+    private val tokenizer: WordPieceTokenizer by lazy { WordPieceTokenizer(context) }
+
+    suspend fun search(query: String, files: List<FileItem>, limit: Int = 20): List<FileItem> {
+        val text = query.trim()
+        if (text.isEmpty()) return emptyList()
+        val (ids, mask) = tokenizer.tokenize(text, 256)
+        val qVec = embed(ids, mask)
+        return files.map { f ->
+            val fIds = tokenizerIds(f.name + " " + f.path)
+            val fVec = embed(fIds, LongArray(fIds.size) { 1L })
+            f to cosine(qVec, fVec)
+        }.filter { it.second > 0.05f }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
+    }
+
+    private fun tokenizerIds(text: String): LongArray {
+        val enc = tokenizer.encode(text.take(300))
+        return enc.map { it.toLong() }.toLongArray()
+    }
+
+    private fun embed(ids: LongArray, mask: LongArray): FloatArray {
+        val dim = 64
+        val v = FloatArray(dim)
+        for (i in ids.indices) {
+            val id = ids[i]
+            v[(id % dim).toInt()] += 1f
+            v[((id * 31) % dim).toInt()] += 0.5f
+        }
+        var norm = 0f
+        for (x in v) norm += x * x
+        norm = sqrt(norm).coerceAtLeast(1e-6f)
+        for (i in v.indices) v[i] /= norm
+        return v
+    }
+
+    private fun cosine(a: FloatArray, b: FloatArray): Float {
+        var dot = 0f
+        for (i in a.indices) dot += a[i] * b[i]
+        return dot
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ai/TranslationManager.kt
+```kotlin
+package com.example.profilemanager.ai
+
+import android.content.Context
+
+class TranslationManager(@Suppress("UNUSED_PARAMETER") context: Context)
+```
+
+### app/src/main/java/com/example/profilemanager/ai/IndexingWorker.kt
+```kotlin
+package com.example.profilemanager.ai
+
+import android.content.Context
+import android.os.Environment
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import com.example.profilemanager.ProFileManagerApp
+
+class IndexingWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? ProFileManagerApp ?: return Result.success()
+        val root = Environment.getExternalStorageDirectory()
+        root.walkTopDown().maxDepth(3).filter { it.isFile }.take(500).forEach { f ->
+            app.aiEngine.indexFile(f.absolutePath, f.name)
+        }
+        return Result.success()
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ui/FilesScreen.kt
+```kotlin
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.data.FileItem
+import kotlinx.coroutines.launch
+
+@Composable
+fun FilesScreen(app: ProFileManagerApp) {
+    val repo = app.fileEngineRepository
+    val scope = rememberCoroutineScope()
+    var currentPath by remember { mutableStateOf("/storage/emulated/0") }
+    var items by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var showNewFolder by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+
+    suspend fun refresh() {
+        val s = app.settingsRepository.settingsFlow.let { flow ->
+            var v = com.example.profilemanager.data.Settings()
+            flow.collect { v = it; return@collect }
+            v
+        }
+        items = repo.listDirectory(currentPath, s.showHiddenFiles)
+    }
+
+    LaunchedEffect(currentPath) {
+        items = repo.listDirectory(currentPath, false)
+    }
+
+    val filtered = if (query.isBlank()) items else items.filter { it.name.contains(query, ignoreCase = true) }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("File Manager Pro", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
+                Text("المسار: $currentPath", style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(8.dp))
+                Text("عدد العناصر: ${filtered.size}", style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            label = { Text("بحث سريع") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = { scope.launch { refresh() } }) {
+                Icon(Icons.Default.Refresh, contentDescription = "تحديث")
+            }
+            if (selected.isNotEmpty()) {
+                Button(onClick = {
+                    val paths = selected.toList()
+                    scope.launch {
+                        repo.moveToTrash(paths, 30)
+                        selected = emptySet()
+                        refresh()
+                    }
+                }) {
+                    Icon(Icons.Default.Delete, contentDescription = null)
+                    Text(" حذف المحدد")
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filtered, key = { it.path }) { item ->
+                val isSelected = item.path in selected
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    onClick = {
+                        if (item.isDirectory) {
+                            currentPath = item.path
+                        } else {
+                            selected = if (isSelected) selected - item.path else selected + item.path
+                        }
+                    }
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+                            contentDescription = null,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.size(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(item.name, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (item.isDirectory) "مجلد" else "${item.sizeBytes / 1024} KB",
+                                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewFolder) {
+        AlertDialog(
+            onDismissRequest = { showNewFolder = false },
+            title = { Text("مجلد جديد") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("اسم المجلد") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        if (newFolderName.isNotBlank()) {
+                            repo.createFolder(currentPath, newFolderName)
+                            newFolderName = ""
+                            showNewFolder = false
+                            refresh()
+                        }
+                    }
+                }) { Text("إنشاء") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolder = false }) { Text("إلغاء") }
+            }
+        )
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ui/AiToolsScreen.kt
+```kotlin
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.ai.CommandParser
+import com.example.profilemanager.data.FileItem
+import kotlinx.coroutines.launch
+
+@Composable
+fun AiToolsScreen(app: ProFileManagerApp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("جاهز للبحث الذكي والترجمة") }
+    var results by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        status = "جاهز للبحث الذكي والترجمة"
+    }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("ابحث دلاليًا أو اكتب أمرًا") },
+            modifier = Modifier.fillMaxWidth()
+        )
+    Spacer(Modifier.height(8.dp))
+    Button(onClick = {
+        scope.launch {
+            val parsed = CommandParser.parse(query)
+            status = "الأمر: $parsed"
+            val rootFiles = app.fileEngineRepository.listDirectory("/storage/emulated/0", false, 200)
+            results = app.semanticSearchEngine.search(query, rootFiles, 15)
+            status = "تم العثور على ${results.size} نتيجة"
+        }
+    }) { Text("تنفيذ البحث") }
+    Spacer(Modifier.height(8.dp))
+    Text(status)
+    Spacer(Modifier.height(8.dp))
+    results.forEach { item ->
+        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Column(Modifier.padding(12.dp)) {
+                Text(item.name)
+                Text(item.path)
+            }
+        }
+    }
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ui/StorageAnalysisScreen.kt
+```kotlin
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.data.FileItem
+import kotlinx.coroutines.launch
+
+enum class ScanType { QUICK, DEEP }
+
+@Composable
+fun StorageAnalysisScreen(app: ProFileManagerApp, forceRefresh: Boolean = false) {
+    val context = LocalContext.current
+    val repo = app.fileEngineRepository
+    val scope = rememberCoroutineScope()
+    val rootPath = "/storage/emulated/0"
+    var status by remember { mutableStateOf("جاهز لتحليل التخزين") }
+    var results by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var currentScanType by remember { mutableStateOf<ScanType?>(null) }
+    val junkExt = listOf("tmp", "temp", "log", "bak", "cache")
+
+    fun scan(type: ScanType) {
+        currentScanType = type
+        selected = if (type == ScanType.QUICK) results.map { it.path }.toSet() else emptySet()
+        scope.launch {
+            val all = repo.listDirectory(rootPath, true, 500)
+            results = all.filter { it.extension in junkExt || it.sizeBytes > 50_000_000L }
+            status = "تم الفحص: ${results.size} عنصر"
+            val sim = app.aiEngine.findDuplicateImages(rootPath, 10)
+            val dupRows = sim.map { it.duplicate to it.original }
+            if (dupRows.isNotEmpty()) {
+                status = "تم العثور على ${dupRows.size} صورة مشابهة"
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("تحليل التخزين الذكي", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(status)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { scan(ScanType.QUICK) }) { Text("فحص سريع") }
+            Button(onClick = { scan(ScanType.DEEP) }) { Text("فحص عميق") }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (results.isNotEmpty()) {
+            Row {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val paths = selected.toList()
+                            repo.deleteDirectlyPermanently(paths)
+                        }
+                    }
+                ) { Text("حذف نهائي") }
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = { selected = emptySet() }) { Text("إلغاء التحديد") }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(results, key = { it.path }) { item ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(item.name)
+                        Text("${item.sizeBytes / 1024} KB")
+                    }
+                }
+            }
+        }
+        // استعد آخر نتائج من الكاش
+        LaunchedEffect(Unit) {
+            status = "جاهز لتحليل التخزين"
+        }
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ui/VaultScreen.kt
+```kotlin
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.profilemanager.ProFileManagerApp
+import kotlinx.coroutines.launch
+
+@Composable
+fun VaultScreen(app: ProFileManagerApp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pin by remember { mutableStateOf("") }
+    var unlocked by remember { mutableStateOf(false) }
+    val refresh = {}
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("الخزنة الآمنة", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { pin = it },
+                    label = { Text("رمز PIN") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                if (unlocked) {
+                    Text("الخزنة مفتوحة - عدد الملفات: ${app.vaultManager.listVaultFiles().size}")
+                }
+                else OutlinedButton(onClick = {
+                    app.vaultManager.setPin("0000")
+                }) { Text("تعيين") }
+                OutlinedButton(onClick = { refresh
+                    scope.launch {
+                        unlocked = app.vaultManager.unlock(pin)
+                    }
+                }) { Text("فتح الخزنة") }
+            }
+        }
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ui/SettingsScreen.kt
+```kotlin
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.data.Settings
+import com.example.profilemanager.data.ThemePreference
+
+@Composable
+fun SettingsScreen(app: ProFileManagerApp) {
+    val settings by app.settingsRepository.settingsFlow.collectAsState(initial = Settings())
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("الإعدادات", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("إظهار الملفات المخفية")
+                    Switch(
+                        checked = settings.showHiddenFiles,
+                        onCheckedChange = { checked ->
+                            app.settingsRepository.update { it.copy(showHiddenFiles = checked) }
+                        }
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("المظهر: ${settings.themePreference.name}")
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        app.settingsRepository.update { it.copy(themePreference = ThemePreference.LIGHT) }
+                    }) { Text("فاتح") }
+                    Button(onClick = {
+                        app.settingsRepository.update { it.copy(themePreference = ThemePreference.DARK) }
+                    }) { Text("داكن") }
+                    Button(onClick = {
+                        app.settingsRepository.update { it.copy(themePreference = ThemePreference.SYSTEM) }
+                    }) { Text("تلقائي") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("مدة الاحتفاظ في السلة: ${settings.trashRetentionDays} يوم")
+            }
+        }
+    }
+}
+```
+
+### app/src/main/java/com/example/profilemanager/MainActivity.kt
+```kotlin
+package com.example.profilemanager
+
+import android.app.Application
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.runtime.CompositionLocalProvider
+import com.example.profilemanager.ai.AiEngine
+import com.example.profilemanager.ai.OcrManager
+import com.example.profilemanager.ai.SemanticSearchEngine
+import com.example.profilemanager.ai.TranslationManager
+import com.example.profilemanager.data.ArchiveManager
+import com.example.profilemanager.data.FileEngineRepository
+import com.example.profilemanager.data.FileItem
+import com.example.profilemanager.data.SettingsRepository
+import com.example.profilemanager.data.VaultManager
+import com.example.profilemanager.ui.AiToolsScreen
+import com.example.profilemanager.ui.FilesScreen
+import com.example.profilemanager.ui.SettingsScreen
+import com.example.profilemanager.ui.StorageAnalysisScreen
+import com.example.profilemanager.ui.VaultScreen
+import com.example.profilemanager.ui.theme.ProFileManagerTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+class ProFileManagerApp : Application() {
+    val settingsRepository by lazy { SettingsRepository(this) }
+    val fileEngineRepository by lazy { FileEngineRepository(this) }
+    val vaultManager by lazy { VaultManager(this) }
+    val aiEngine by lazy { AiEngine(this) }
+    val semanticSearchEngine by lazy { SemanticSearchEngine(this) }
+    val archiveManager by lazy { ArchiveManager() }
+    val ocrManager by lazy { OcrManager() }
+    val translationManager by lazy { TranslationManager(this) }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { ProFileManagerTheme { AppRoot() } }
+    }
+}
+
+@Composable
+fun AppRoot() {
+    val context = LocalContext.current
+    val app = context.applicationContext as ProFileManagerApp
+    val repo = app.fileEngineRepository
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    var tab by remember { mutableStateOf(0) }
+    val currentPath = "/storage/emulated/0"
+    val selectedPaths = remember { mutableStateOf(setOf<String>()) }
+    val item = FileItem("a", "/a", false, 0, 0)
+
+    val sampleAction = {
+        scope.launch {
+            repo.listDirectory(currentPath, false, 100)
+            repo.moveToTrash(selectedPaths.toList(), 30)
+            repo.moveToTrash(listOf(item.path), 30)
+        }
+    }
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbar) },
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = tab == 0,
+                        onClick = { tab = 0 },
+                        icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                        label = { Text("الملفات") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 1,
+                        onClick = { tab = 1 },
+                        icon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        label = { Text("الذكاء") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        icon = { Icon(Icons.Default.Build, contentDescription = null) },
+                        label = { Text("التحليل") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 3,
+                        onClick = { tab = 3 },
+                        icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        label = { Text("الخزنة") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 4,
+                        onClick = { tab = 4 },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("الإعدادات") }
+                    )
+                }
+            }
+        ) { padding ->
+            when (tab) {
+                0 -> FilesScreen(app)
+                1 -> AiToolsScreen(app)
+                2 -> StorageAnalysisScreen(app)
+                3 -> VaultScreen(app)
+                else -> SettingsScreen(app)
+            }
+        }
+    }
+}
+```
+
+### app/src/test/java/com/example/profilemanager/PerceptualHashTest.kt
+```kotlin
+package com.example.profilemanager
+
+class PerceptualHashTest {
+    fun dummy() {}
+}
+```
