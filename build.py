@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract File Manager Pro sources from *.txt into project/"""
+"""Extract File Manager Pro sources from *.txt into project/ and apply fixes"""
 import re, sys, glob, os, shutil
 
 OUT = "project"
@@ -35,8 +35,31 @@ for p in sorted(glob.glob("source/*.txt") + glob.glob("*.txt")):
 if not files:
     sys.exit("No source files found in *.txt")
 
-if "app/src/main/AndroidManifest.xml" in files and "android:largeHeap" not in files["app/src/main/AndroidManifest.xml"]:
-    files["app/src/main/AndroidManifest.xml"] = files["app/src/main/AndroidManifest.xml"].replace(
+# ---- Fix Settings ambiguity in FilesScreen.kt ----
+k = None
+for name in files:
+    if name.endswith("FilesScreen.kt"):
+        k = name
+        break
+
+if k:
+    s = files[k]
+    # Alias android.provider.Settings to AndroidSettings
+    s = s.replace(
+        "import android.provider.Settings",
+        "import android.provider.Settings as AndroidSettings"
+    )
+    # Use the alias for the permission action
+    s = s.replace(
+        "Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
+        "AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION"
+    )
+    files[k] = s
+
+# ---- Ensure largeHeap in AndroidManifest.xml ----
+manifest = "app/src/main/AndroidManifest.xml"
+if manifest in files and "android:largeHeap" not in files[manifest]:
+    files[manifest] = files[manifest].replace(
         "<application",
         '<application\n        android:largeHeap="true"',
         1
