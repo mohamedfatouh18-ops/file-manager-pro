@@ -208,21 +208,16 @@ if k:
             "import kotlinx.coroutines.launch",
             "import kotlinx.coroutines.flow.first\nimport kotlinx.coroutines.launch"
         )
-
-# ---- fix Kotlin compilation errors from Build #4 ----
-rep("MainActivity.kt", "selectedPaths.toList()", "selectedPaths.value.toList()")
-
-k = key("FilesScreen.kt")
-if k:
+    # Fix Card parameter order (onClick first)
     files[k], _ = re.subn(
         r"Card\(\s*Modifier\.fillMaxWidth\(\),\s*shape = RoundedCornerShape\(12\.dp\),\s*onClick = \{",
-        "Card(\n                onClick = {",
+        "Card(\n                    onClick = {",
         files[k], count=1
     )
     files[k], _ = re.subn(
-        r"(onClick = \{.*?\n\s*}\s*)\n\s*\) \{\s*\n\s*Row\(",
-        r"\1,\n                modifier = Modifier.fillMaxWidth(),\n                shape = RoundedCornerShape(12.dp)\n            ) {\n                Row(",
-        files[k], count=1, flags=re.S
+        r"(selected = if \(isSelected\) selected - item\.path else selected \+ item\.path\s*\}\s*\})\s*\)\s*\{",
+        r"\1,\n                    modifier = Modifier.fillMaxWidth(),\n                    shape = RoundedCornerShape(12.dp)\n                ) {",
+        files[k], count=1
     )
 
 # remove dummy test
