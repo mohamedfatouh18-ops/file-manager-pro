@@ -72,7 +72,7 @@ rep("FileEngineRepository.kt", "compareBy { it.sizeBytes }", "compareBy<FileItem
 rep("FileEngineRepository.kt", "compareBy { it.lastModified }", "compareBy<FileItem> { it.lastModified }")
 rep("ArchiveManager.kt", "h.packSize", "h.fullPackSize")
 
-# ---- translation: broken Opus path removed, ML Kit only ----
+# ---- translation: ML Kit only ----
 for f in ("OpusMtEngine.kt", "ModelDownloader.kt", "WordPieceTokenizer.kt"):
     k = key(f)
     if k: del files[k]
@@ -100,17 +100,22 @@ class TranslationManager(@Suppress("UNUSED_PARAMETER") context: Context) {
     }
 }
 '''
-rep("AiToolsScreen.kt", r"    LaunchedEffect\(Unit\) \{.*?(?=        OutlinedTextField)", "    Column(Modifier.fillMaxSize().padding(12.dp)) {\n", True)
+
+# ---- AiToolsScreen layout fix ----
+rep("AiToolsScreen.kt", r"    LaunchedEffect\(Unit\) \{.*?(?=        OutlinedTextField)",
+    "    Column(Modifier.fillMaxSize().padding(12.dp)) {\n", True)
 
 # ---- crashes / wrong results ----
 rep("AiEngine.kt", "remove_diacritics=2", "remove_diacritics=1")
 rep("AiEngine.kt", 'arrayOf(q, "*$q*", limit.toString())', 'arrayOf(q, "$q*", limit.toString())')
-rep("CommandParser.kt", '"مؤقت", "temp"', '"موقت", "temp"')
+rep("CommandParser.kt", 'text.contains("مؤقت", "temp")',
+    '(text.contains("مؤقت") || text.contains("موقت") || text.contains("temp"))')
 rep("OfficeViewer.kt", "isNamespaceAware = true", "isNamespaceAware = false")
 
-# ---- security ----
-rep("VaultScreen.kt", r"            else OutlinedButton\(onClick = \{\s*app\.vaultManager\.setPin\(\"0000\"\).*?\n            OutlinedButton\(onClick = \{ refresh",
-    "            OutlinedButton(onClick = { refresh", True)
+# ---- security: remove hardcoded PIN 0000 button ----
+rep("VaultScreen.kt",
+    r"[ \t]*else OutlinedButton\(onClick = \{\s*app\.vaultManager\.setPin\(\"0000\"\)\s*\}\) \{ Text\(\"تعيين\"\) \}\n",
+    "", True)
 
 # ---- data-loss protection (storage screen) ----
 S = "StorageAnalysisScreen.kt"
@@ -178,7 +183,7 @@ rep(E, "val (ids, mask) = tokenizer.tokenize(text, 256)", '''val all = tokenizer
 rep("UnigramTokenizer.kt", "ids.add(0, eosId)", "ids.add(0, bosId)")
 rep("AndroidManifest.xml", "<application\n", "<application\n        android:largeHeap=\"true\"\n")
 
-# ---- Search text field fix (matches multi-line OutlinedTextField) ----
+# ---- indexing button + search field in AiToolsScreen ----
 rep("AiToolsScreen.kt", r"        OutlinedTextField\(\s*value = query", '''        OutlinedButton(onClick = {
             androidx.work.WorkManager.getInstance(context).enqueue(
                 androidx.work.OneTimeWorkRequestBuilder<com.example.profilemanager.ai.IndexingWorker>().build())
@@ -187,7 +192,7 @@ rep("AiToolsScreen.kt", r"        OutlinedTextField\(\s*value = query", '''     
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(value = query''', True)
 
-# ---- Fix refresh hang in FilesScreen ----
+# ---- fix refresh() hang in FilesScreen.kt ----
 k = key("FilesScreen.kt")
 if k:
     files[k], c = re.subn(
@@ -204,7 +209,7 @@ if k:
             "import kotlinx.coroutines.flow.first\nimport kotlinx.coroutines.launch"
         )
 
-# unit test that needs a real Android Bitmap
+# remove dummy test
 k = key("PerceptualHashTest.kt")
 if k: del files[k]
 
