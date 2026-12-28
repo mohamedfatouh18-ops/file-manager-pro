@@ -100,8 +100,7 @@ class TranslationManager(@Suppress("UNUSED_PARAMETER") context: Context) {
     }
 }
 '''
-rep("AiToolsScreen.kt", r"    LaunchedEffect\(Unit\) \{.*?(?=        OutlinedTextField)",
-    "    Column(Modifier.fillMaxSize().padding(12.dp)) {\n", True)
+rep("AiToolsScreen.kt", r"    LaunchedEffect\(Unit\) \{.*?(?=        OutlinedTextField)", "    Column(Modifier.fillMaxSize().padding(12.dp)) {\n", True)
 
 # ---- crashes / wrong results ----
 rep("AiEngine.kt", "remove_diacritics=2", "remove_diacritics=1")
@@ -178,13 +177,32 @@ rep(E, "val (ids, mask) = tokenizer.tokenize(text, 256)", '''val all = tokenizer
         val mask = LongArray(ids.size) { 1L }''')
 rep("UnigramTokenizer.kt", "ids.add(0, eosId)", "ids.add(0, bosId)")
 rep("AndroidManifest.xml", "<application\n", "<application\n        android:largeHeap=\"true\"\n")
-rep("AiToolsScreen.kt", "        OutlinedTextField(value = query", '''        OutlinedButton(onClick = {
+
+# ---- Search text field fix (matches multi-line OutlinedTextField) ----
+rep("AiToolsScreen.kt", r"        OutlinedTextField\(\s*value = query", '''        OutlinedButton(onClick = {
             androidx.work.WorkManager.getInstance(context).enqueue(
                 androidx.work.OneTimeWorkRequestBuilder<com.example.profilemanager.ai.IndexingWorker>().build())
             status = "بدأت الفهرسة في الخلفية، انتظر قليلا ثم ابحث"
         }) { Text("فهرسة الملفات للبحث الدلالي") }
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = query''')
+        OutlinedTextField(value = query''', True)
+
+# ---- Fix refresh hang in FilesScreen ----
+k = key("FilesScreen.kt")
+if k:
+    files[k], c = re.subn(
+        r"    suspend fun refresh\(\) \{.*?\n    \}",
+        '''    suspend fun refresh() {
+        val s = app.settingsRepository.settingsFlow.first()
+        items = repo.listDirectory(currentPath, s.showHiddenFiles)
+    }''',
+        files[k], flags=re.S, count=1
+    )
+    if "import kotlinx.coroutines.flow.first" not in files[k]:
+        files[k] = files[k].replace(
+            "import kotlinx.coroutines.launch",
+            "import kotlinx.coroutines.flow.first\nimport kotlinx.coroutines.launch"
+        )
 
 # unit test that needs a real Android Bitmap
 k = key("PerceptualHashTest.kt")
