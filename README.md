@@ -4,9 +4,10 @@ A modern Android file manager built with Kotlin, Jetpack Compose and Material 3,
 
 ## Current release line
 
-- App version: **2.1.0**
+- App version: **2.2.0**
 - Android minimum: **Android 7.0 (API 24)**
-- Target SDK: **35**
+- Modern variant target SDK: **35**
+- Legacy variant target SDK: **29** (recommended for Android 10 and compatible Android 11 devices)
 - Build: **Gradle 8.11.1 / JDK 17**
 
 ## Features
@@ -27,10 +28,10 @@ The repository stores the Android source tree in `source/project.txt`. The build
 ```bash
 python3 build.py
 cd project
-gradle --no-daemon testDebugUnitTest assembleDebug assembleRelease
+gradle --no-daemon testLegacyDebugUnitTest testModernDebugUnitTest assembleDebug assembleRelease
 ```
 
-The GitHub Actions workflow performs the same generation, downloads the multilingual semantic model, runs unit tests and publishes separate ARM64 and ARMv7 Debug and Release APK artifacts to avoid bundling unused CPU architectures.
+The GitHub Actions workflow runs unit tests for both storage variants and publishes architecture-specific APKs. Choose the **legacy** APK on Android 10; it targets API 29 and opts into the legacy external-storage model. Choose the **modern** APK on newer Android releases for the current scoped-storage and all-files-access permission flow.
 
 ## Security notes
 
