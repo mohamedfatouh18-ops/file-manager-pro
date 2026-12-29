@@ -38,14 +38,15 @@ if not files:
 OVERRIDES = {
     "app/src/main/AndroidManifest.xml": r'''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application
         android:name=".ProFileManagerApp"
         android:allowBackup="false"
-        android:label="File Manager Pro"\n        android:usesCleartextTraffic="false"
+        android:label="File Manager Pro"
+        android:usesCleartextTraffic="false"
         android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
         android:theme="@style/Theme.FileManagerPro">
