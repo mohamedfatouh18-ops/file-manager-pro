@@ -84,8 +84,22 @@ android {
         applicationId = "com.example.profilemanager"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.1.0"
+        versionCode = 4
+        versionName = "2.2.0"
+    }
+
+    // Keep a legacy-storage build for Android 10 devices while retaining a modern target for newer Android releases.
+    flavorDimensions += "storage"
+    productFlavors {
+        create("legacy") {
+            dimension = "storage"
+            targetSdk = 29
+            versionNameSuffix = "-legacy"
+        }
+        create("modern") {
+            dimension = "storage"
+            targetSdk = 35
+        }
     }
 
     // Produce device-specific APKs to avoid shipping native libraries for every CPU architecture.
