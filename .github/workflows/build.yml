@@ -51,5 +51,4 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: |
-            project/app/build/outputs/apk/debug/*.apk
-            project/app/build/outputs/apk/release/*.apk
+            project/app/build/outputs/apk/**/*.apk
