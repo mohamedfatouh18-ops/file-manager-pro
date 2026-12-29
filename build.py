@@ -1499,7 +1499,7 @@ fun VaultScreen(app: ProFileManagerApp) {
             scope.launch {
                 val count = withContext(Dispatchers.IO) { vault.importUris(context, uris) }
                 status = "تم استيراد $count ملف إلى الخزنة"
-                vaultItems = vault.listVaultFiles()
+                vaultItems = withContext(Dispatchers.IO) { vault.listVaultFiles() }
             }
         }
     }
@@ -1553,13 +1553,16 @@ fun VaultScreen(app: ProFileManagerApp) {
                             pinInput.length < 4 -> pinError = "الرمز يجب أن يكون 4 أرقام على الأقل"
                             pinInput != confirmPinInput -> pinError = "الرمزان غير متطابقين"
                             else -> {
-                                vault.setPin(pinInput)
-                                hasPin = true
-                                unlocked = true
-                                pinInput = ""
-                                confirmPinInput = ""
-                                pinError = ""
-                                status = "تم إنشاء الخزنة وفتحها"
+                                val newPinValue = pinInput
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { vault.setPin(newPinValue) }
+                                    hasPin = true
+                                    unlocked = true
+                                    pinInput = ""
+                                    confirmPinInput = ""
+                                    pinError = ""
+                                    status = "تم إنشاء الخزنة وفتحها"
+                                }
                             }
                         }
                     }) { Text("إنشاء وفتح") }
@@ -1583,12 +1586,16 @@ fun VaultScreen(app: ProFileManagerApp) {
                     }
                     Spacer(Modifier.height(10.dp))
                     Button(onClick = {
-                        if (vault.unlock(pinInput)) {
-                            unlocked = true
-                            pinInput = ""
-                            pinError = ""
-                            status = "تم فتح الخزنة"
-                        } else pinError = "رمز PIN غير صحيح"
+                        val enteredPin = pinInput
+                        scope.launch {
+                            val valid = withContext(Dispatchers.IO) { vault.unlock(enteredPin) }
+                            if (valid) {
+                                unlocked = true
+                                pinInput = ""
+                                pinError = ""
+                                status = "تم فتح الخزنة"
+                            } else pinError = "رمز PIN غير صحيح"
+                        }
                     }) { Text("فتح") }
                 }
             }
@@ -1601,7 +1608,9 @@ fun VaultScreen(app: ProFileManagerApp) {
                 OutlinedButton(onClick = { showChangePin = true }) { Text("تغيير PIN") }
                 OutlinedButton(onClick = {
                     scope.launch {
-                        val restored = vaultItems.count { vault.restoreFile(it.path, Environment.getExternalStorageDirectory().absolutePath) }
+                        val restored = withContext(Dispatchers.IO) {
+                            vaultItems.count { vault.restoreFile(it.path, Environment.getExternalStorageDirectory().absolutePath) }
+                        }
                         status = "تم استعادة $restored ملف"
                         refreshVault()
                     }
@@ -1629,15 +1638,20 @@ fun VaultScreen(app: ProFileManagerApp) {
                                     Text(item.formattedSize, style = MaterialTheme.typography.bodyMedium)
                                 }
                                 TextButton(onClick = {
-                                    if (vault.restoreFile(item.path, Environment.getExternalStorageDirectory().absolutePath)) {
-                                        status = "تم استعادة ${item.name}"
-                                    } else status = "فشل الاستعادة"
-                                    scope.launch { refreshVault() }
+                                    scope.launch {
+                                        val restored = withContext(Dispatchers.IO) {
+                                            vault.restoreFile(item.path, Environment.getExternalStorageDirectory().absolutePath)
+                                        }
+                                        status = if (restored) "تم استعادة ${item.name}" else "فشل الاستعادة"
+                                        refreshVault()
+                                    }
                                 }) { Text("استعادة") }
                                 TextButton(onClick = {
-                                    vault.deleteFile(item.path)
-                                    status = "تم حذف ${item.name} نهائيًا"
-                                    scope.launch { refreshVault() }
+                                    scope.launch {
+                                        val deleted = withContext(Dispatchers.IO) { vault.deleteFile(item.path) }
+                                        status = if (deleted) "تم حذف ${item.name} نهائيًا" else "تعذر حذف الملف"
+                                        refreshVault()
+                                    }
                                 }) { Text("حذف") }
                             }
                         }
@@ -1672,12 +1686,14 @@ fun VaultScreen(app: ProFileManagerApp) {
                 TextButton(onClick = {
                     when {
                         newPin.length < 4 -> status = "الرمز الجديد قصير جداً"
-                        !vault.changePin(oldPin, newPin) -> status = "تعذر تغيير الرمز؛ لم يتم تعديل ملفات الخزنة"
-                        else -> {
-                            status = "تم تغيير رمز PIN بنجاح"
-                            showChangePin = false
-                            oldPin = ""
-                            newPin = ""
+                        else -> scope.launch {
+                            val changed = withContext(Dispatchers.IO) { vault.changePin(oldPin, newPin) }
+                            if (changed) {
+                                status = "تم تغيير رمز PIN بنجاح"
+                                showChangePin = false
+                                oldPin = ""
+                                newPin = ""
+                            } else status = "تعذر تغيير الرمز؛ لم يتم تعديل ملفات الخزنة"
                         }
                     }
                 }) { Text("حفظ") }
