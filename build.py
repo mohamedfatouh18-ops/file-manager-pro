@@ -2000,6 +2000,7 @@ import com.example.profilemanager.data.ThemePreference
 import com.example.profilemanager.data.VaultManager
 import com.example.profilemanager.ui.AiToolsScreen
 import com.example.profilemanager.ui.FilesScreen
+import com.example.profilemanager.ui.ExternalStorageScreen
 import com.example.profilemanager.ui.SettingsScreen
 import com.example.profilemanager.ui.StorageAnalysisScreen
 import com.example.profilemanager.ui.VaultScreen
@@ -2041,7 +2042,7 @@ fun AppRoot() {
     val snackbar = remember { SnackbarHostState() }
     var tab by remember { mutableStateOf(0) }
 
-    val titles = listOf("الملفات", "الذكاء والأدوات", "تحليل التخزين", "الخزنة الآمنة", "الإعدادات")
+    val titles = listOf("الملفات", "وحدات التخزين", "الذكاء والأدوات", "تحليل التخزين", "الخزنة الآمنة", "الإعدادات")
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Scaffold(
@@ -2066,24 +2067,30 @@ fun AppRoot() {
                     NavigationBarItem(
                         selected = tab == 1,
                         onClick = { tab = 1 },
-                        icon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        label = { Text("الذكاء") }
+                        icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                        label = { Text("USB / SD") }
                     )
                     NavigationBarItem(
                         selected = tab == 2,
                         onClick = { tab = 2 },
-                        icon = { Icon(Icons.Default.Build, contentDescription = null) },
-                        label = { Text("التحليل") }
+                        icon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        label = { Text("الذكاء") }
                     )
                     NavigationBarItem(
                         selected = tab == 3,
                         onClick = { tab = 3 },
-                        icon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                        label = { Text("الخزنة") }
+                        icon = { Icon(Icons.Default.Build, contentDescription = null) },
+                        label = { Text("التحليل") }
                     )
                     NavigationBarItem(
                         selected = tab == 4,
                         onClick = { tab = 4 },
+                        icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        label = { Text("الخزنة") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 5,
+                        onClick = { tab = 5 },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("الإعدادات") }
                     )
@@ -2093,9 +2100,10 @@ fun AppRoot() {
             Box(Modifier.fillMaxSize().padding(padding)) {
                 when (tab) {
                     0 -> FilesScreen(app)
-                    1 -> AiToolsScreen(app)
-                    2 -> StorageAnalysisScreen(app)
-                    3 -> VaultScreen(app)
+                    1 -> ExternalStorageScreen()
+                    2 -> AiToolsScreen(app)
+                    3 -> StorageAnalysisScreen(app)
+                    4 -> VaultScreen(app)
                     else -> SettingsScreen(app)
                 }
             }
