@@ -1271,7 +1271,9 @@ import com.example.profilemanager.ProFileManagerApp
 import com.example.profilemanager.ai.DuplicateImageItem
 import com.example.profilemanager.data.FileItem
 import com.example.profilemanager.data.formatBytes
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ScanType { QUICK, DEEP }
 
@@ -1300,7 +1302,7 @@ fun StorageAnalysisScreen(app: ProFileManagerApp) {
             val junk = repo.findJunkAndLarge(rootPath, 200).toMutableList()
             if (type == ScanType.DEEP) {
                 junk.addAll(repo.findEmptyFolders(rootPath))
-                duplicates = app.aiEngine.findDuplicateImages(rootPath, 5)
+                duplicates = withContext(Dispatchers.IO) { app.aiEngine.findDuplicateImages(rootPath, 5) }
             } else {
                 duplicates = emptyList()
             }
