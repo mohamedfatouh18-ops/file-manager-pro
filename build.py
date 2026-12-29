@@ -824,6 +824,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.data.toFileItem
 import com.example.profilemanager.ai.OfficeViewer
 import com.example.profilemanager.data.FileItem
 import com.example.profilemanager.data.Settings
