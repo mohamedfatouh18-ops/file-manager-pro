@@ -2198,8 +2198,7 @@ fun ExternalStorageScreen() {
         Spacer(Modifier.height(8.dp))
         if (rootUri != null && currentUri != rootUri) {
             TextButton(onClick = {
-                val parent = files.firstOrNull()?.parentFile
-                currentUri = parent?.uri ?: rootUri
+                currentUri = rootUri
             }) { Icon(Icons.Default.ArrowBack, null); Text("رجوع") }
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
