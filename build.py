@@ -39,7 +39,7 @@ OVERRIDES = {
     "app/src/main/AndroidManifest.xml": r'''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application
@@ -606,13 +606,13 @@ fun toast(context: Context, message: String) {
     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 }
 
-@Composable
-fun hasStoragePermission(): Boolean {
-    val context = LocalContext.current
+fun hasStoragePermission(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         Environment.isExternalStorageManager()
     } else {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        val readGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        val writeGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        readGranted && writeGranted
     }
 }
 
@@ -860,16 +860,39 @@ fun FilesScreen(app: ProFileManagerApp) {
     var confirmPermanentDelete by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf("جاهز") }
 
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+    var permissionGranted by remember { mutableStateOf(hasStoragePermission(context)) }
+
+    val settingsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        permissionGranted = hasStoragePermission(context)
+    }
+
+    val runtimePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        permissionGranted = hasStoragePermission(context)
+    }
 
     fun requestStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                val intent = Intent(AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = Uri.parse("package:${context.packageName}")
-                }
-                permLauncher.launch(intent)
+            val appSettingsIntent = Intent(AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:${context.packageName}")
             }
+            val fallbackIntent = Intent(AndroidSettings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            runCatching {
+                settingsPermissionLauncher.launch(appSettingsIntent)
+            }.onFailure {
+                runCatching { settingsPermissionLauncher.launch(fallbackIntent) }
+                    .onFailure { permissionGranted = hasStoragePermission(context) }
+            }
+        } else {
+            runtimePermissionLauncher.launch(
+                arrayOf(
+                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
         }
     }
 
@@ -884,6 +907,10 @@ fun FilesScreen(app: ProFileManagerApp) {
         refresh()
     }
 
+    LaunchedEffect(permissionGranted) {
+        if (permissionGranted) refresh()
+    }
+
     val displayList = when {
         showTrash -> if (query.isBlank()) trashItems else trashItems.filter { it.name.contains(query, true) }
         globalSearchMode -> globalResults
@@ -892,7 +919,7 @@ fun FilesScreen(app: ProFileManagerApp) {
     }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
-        if (!hasStoragePermission()) {
+        if (!permissionGranted) {
             StoragePermissionCard(onRequest = { requestStoragePermission() })
             Spacer(Modifier.height(8.dp))
         }
