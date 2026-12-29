@@ -84,8 +84,8 @@ android {
         applicationId = "com.example.profilemanager"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "2.1.0"
     }
 
     buildTypes {
@@ -441,72 +441,106 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class ArchiveManager {
-    fun createZip(files: List<File>, outZip: File): Boolean {
-        return runCatching {
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip))).use { zos ->
-                for (file in files) {
-                    if (file.isDirectory) {
-                        zipDir(file, file.name, zos)
-                    } else {
-                        zipFile(file, file.name, zos)
-                    }
+    companion object {
+        private const val MAX_ENTRIES = 10_000
+        private const val MAX_UNCOMPRESSED_BYTES = 1024L * 1024L * 1024L
+    }
+
+    fun createZip(files: List<File>, outZip: File): Boolean = runCatching {
+        val outputCanonical = outZip.canonicalFile
+        outZip.parentFile?.mkdirs()
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip))).use { zos ->
+            val added = mutableSetOf<String>()
+            for (file in files) {
+                if (!file.exists() || file.canonicalFile == outputCanonical) continue
+                if (file.isDirectory) {
+                    zipDir(file, file.name, zos, outputCanonical, added)
+                } else {
+                    zipFile(file, file.name, zos, outputCanonical, added)
                 }
             }
-            true
-        }.getOrDefault(false)
-    }
+        }
+        true
+    }.getOrDefault(false)
 
-    private fun zipDir(dir: File, basePath: String, zos: ZipOutputStream) {
+    private fun zipDir(
+        dir: File,
+        basePath: String,
+        zos: ZipOutputStream,
+        outputCanonical: File,
+        added: MutableSet<String>
+    ) {
         val children = dir.listFiles() ?: return
-        if (children.isEmpty()) {
-            zos.putNextEntry(ZipEntry("$basePath/"))
-            zos.closeEntry()
+        if (children.none { it.canonicalFile != outputCanonical }) {
+            val entryName = "$basePath/"
+            if (added.add(entryName)) {
+                zos.putNextEntry(ZipEntry(entryName))
+                zos.closeEntry()
+            }
         }
         for (child in children) {
+            if (child.canonicalFile == outputCanonical) continue
             val path = "$basePath/${child.name}"
-            if (child.isDirectory) zipDir(child, path, zos)
-            else zipFile(child, path, zos)
+            if (child.isDirectory) zipDir(child, path, zos, outputCanonical, added)
+            else zipFile(child, path, zos, outputCanonical, added)
         }
     }
 
-    private fun zipFile(file: File, entryName: String, zos: ZipOutputStream) {
+    private fun zipFile(file: File, entryName: String, zos: ZipOutputStream, outputCanonical: File, added: MutableSet<String>) {
+        if (file.canonicalFile == outputCanonical || !added.add(entryName)) return
         zos.putNextEntry(ZipEntry(entryName))
-        FileInputStream(file).use { fis ->
-            fis.copyTo(zos)
-        }
+        FileInputStream(file).use { it.copyTo(zos) }
         zos.closeEntry()
     }
 
     fun extractZip(zipFile: File, destDir: File): Int {
         var count = 0
+        var totalBytes = 0L
         return runCatching {
             destDir.mkdirs()
-            val canonicalDest = destDir.canonicalPath
+            val canonicalRoot = destDir.canonicalFile
+            val rootPrefix = canonicalRoot.path + File.separator
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
                 var entry = zis.nextEntry
+                var entries = 0
                 while (entry != null) {
-                    val outFile = File(destDir, entry.name)
-                    if (outFile.canonicalPath.startsWith(canonicalDest)) {
-                        if (entry.isDirectory) {
-                            outFile.mkdirs()
-                        } else {
-                            outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                            count++
+                    entries++
+                    if (entries > MAX_ENTRIES) throw IOException("Archive contains too many entries")
+                    val outFile = File(canonicalRoot, entry.name).canonicalFile
+                    if (outFile != canonicalRoot && !outFile.path.startsWith(rootPrefix)) {
+                        throw SecurityException("Unsafe ZIP entry path")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { output ->
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read < 0) break
+                                totalBytes += read
+                                if (totalBytes > MAX_UNCOMPRESSED_BYTES) {
+                                    throw IOException("Archive exceeds the extraction size limit")
+                                }
+                                output.write(buffer, 0, read)
+                            }
                         }
+                        count++
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
                 }
             }
             count
-        }.getOrDefault(count)
+        }.getOrDefault(0)
     }
 
     fun listZipEntries(zipFile: File): List<String> {
@@ -515,8 +549,8 @@ class ArchiveManager {
             ZipFile(zipFile).use { zf ->
                 val entries = zf.entries()
                 while (entries.hasMoreElements()) {
-                    val e: ZipEntry = entries.nextElement()
-                    out.add("${e.name} (${formatBytes(e.size)})")
+                    val entry = entries.nextElement()
+                    out.add("${entry.name} (${formatBytes(entry.size)})")
                 }
             }
         }
