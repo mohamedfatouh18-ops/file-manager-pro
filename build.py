@@ -188,7 +188,11 @@ class VaultManager(private val context: Context) {
     }
 
     fun listVaultFiles(): List<FileItem> =
-        vaultDir.listFiles()?.map { it.toFileItem() }?.sortedByDescending { it.lastModified } ?: emptyList()
+        vaultDir.listFiles()
+            ?.filterNot { it.name.endsWith(".tmp") || it.name.contains(".rekey-") || it.name.endsWith(".migrating") || it.name.endsWith(".legacy") }
+            ?.map { it.toFileItem() }
+            ?.sortedByDescending { it.lastModified }
+            ?: emptyList()
 
     private fun isEncrypted(file: File): Boolean = runCatching {
         if (!file.isFile || file.length() < 16) return@runCatching false
@@ -253,12 +257,25 @@ class VaultManager(private val context: Context) {
         val key = activeKey ?: return
         vaultDir.listFiles()?.filter { it.isFile && !isEncrypted(it) }?.forEach { file ->
             val temp = File(vaultDir, file.name + ".migrating")
+            val backup = File(vaultDir, file.name + ".legacy")
             val migrated = runCatching {
                 writeEncrypted(file, temp, key)
-                if (temp.length() > 16 && file.delete()) temp.renameTo(file)
-                else { temp.delete(); false }
+                if (temp.length() <= 16 || !file.renameTo(backup)) {
+                    temp.delete()
+                    false
+                } else if (temp.renameTo(file)) {
+                    backup.delete()
+                    true
+                } else {
+                    backup.renameTo(file)
+                    temp.delete()
+                    false
+                }
             }.getOrDefault(false)
-            if (!migrated) temp.delete()
+            if (!migrated) {
+                temp.delete()
+                if (backup.exists() && !file.exists()) backup.renameTo(file)
+            }
         }
     }
 
@@ -369,10 +386,16 @@ class VaultManager(private val context: Context) {
             destination = File(directory, "${source.nameWithoutExtension}_${suffix}.${source.extension}")
             suffix++
         }
-        val success = decryptToFile(source, destination, key)
-        if (success) source.delete()
-        else destination.delete()
-        return success
+        val decrypted = decryptToFile(source, destination, key)
+        if (!decrypted) {
+            destination.delete()
+            return false
+        }
+        if (!source.delete()) {
+            destination.delete()
+            return false
+        }
+        return true
     }
 
     fun deleteFile(vaultPath: String): Boolean = File(vaultPath).deleteRecursively()
