@@ -1344,7 +1344,7 @@ fun StorageAnalysisScreen(app: ProFileManagerApp) {
         if (duplicates.isNotEmpty()) {
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("الصور المكررة/المشابهة: ${duplicates.size}", style = MaterialTheme.typography.titleMedium)
+                    Text("الصور المتطابقة: ${duplicates.size}", style = MaterialTheme.typography.titleMedium)
                     duplicates.forEach { d ->
                         Text("${d.duplicate} ← يشبه ${d.original}", style = MaterialTheme.typography.bodyMedium)
                     }
@@ -1896,7 +1896,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import com.example.profilemanager.ai.AiEngine
 import com.example.profilemanager.ai.OcrManager
-import com.example.profilemanager.ai.SemanticSearchEngine
 import com.example.profilemanager.ai.TranslationManager
 import com.example.profilemanager.data.ArchiveManager
 import com.example.profilemanager.data.FileEngineRepository
@@ -1916,7 +1915,6 @@ class ProFileManagerApp : Application() {
     val fileEngineRepository by lazy { FileEngineRepository(this) }
     val vaultManager by lazy { VaultManager(this) }
     val aiEngine by lazy { AiEngine(this) }
-    val semanticSearchEngine by lazy { SemanticSearchEngine(this) }
     val archiveManager by lazy { ArchiveManager() }
     val ocrManager by lazy { OcrManager() }
     val translationManager by lazy { TranslationManager(this) }
