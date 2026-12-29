@@ -545,6 +545,8 @@ class IndexingWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             }.getOrElse { Result.retry() }
         }
     }
+    }
+}
 ''',
     "app/src/main/java/com/example/profilemanager/ui/Components.kt": r'''package com.example.profilemanager.ui
 
