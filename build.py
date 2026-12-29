@@ -1626,10 +1626,9 @@ fun VaultScreen(app: ProFileManagerApp) {
             confirmButton = {
                 TextButton(onClick = {
                     when {
-                        !vault.verifyPin(oldPin) -> status = "الرمز الحالي غير صحيح"
                         newPin.length < 4 -> status = "الرمز الجديد قصير جداً"
+                        !vault.changePin(oldPin, newPin) -> status = "تعذر تغيير الرمز؛ لم يتم تعديل ملفات الخزنة"
                         else -> {
-                            vault.setPin(newPin)
                             status = "تم تغيير رمز PIN بنجاح"
                             showChangePin = false
                             oldPin = ""
