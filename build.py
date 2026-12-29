@@ -226,12 +226,13 @@ class VaultManager(private val context: Context) {
 
     private fun decryptToFile(source: File, destination: File, key: SecretKeySpec): Boolean {
         return runCatching {
-            DataInputStream(BufferedInputStream(FileInputStream(source))).use { input ->
-                val header = ByteArray(4)
-                input.readFully(header)
-                if (!header.contentEquals(magic)) {
-                    FileInputStream(source).use { plain -> FileOutputStream(destination).use { plain.copyTo(it) } }
-                } else {
+            if (!isEncrypted(source)) {
+                FileInputStream(source).use { plain -> FileOutputStream(destination).use { plain.copyTo(it) } }
+            } else {
+                DataInputStream(BufferedInputStream(FileInputStream(source))).use { input ->
+                    val header = ByteArray(4)
+                    input.readFully(header)
+                    if (!header.contentEquals(magic)) throw SecurityException("Invalid vault file")
                     val iv = ByteArray(12)
                     input.readFully(iv)
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
