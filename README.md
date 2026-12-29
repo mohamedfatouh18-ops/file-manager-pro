@@ -14,10 +14,10 @@ A modern Android file manager built with Kotlin, Jetpack Compose and Material 3,
 - Browse folders and files with sorting, quick search, selection and file details.
 - Create folders and text files; rename, copy, move, share and preview supported files.
 - Trash with restore and configurable retention.
-- ZIP creation and extraction with path traversal protection and extraction limits.
+- ZIP creation and extraction with path traversal protection, entry-count limits and extraction-size limits.
 - Private vault with PIN-derived key material and AES-256-GCM encryption for new imports.
 - Storage usage analysis, large/junk file scanning and duplicate-image analysis.
-- OCR, translation utilities and local semantic-search/indexing components.
+- OCR, translation utilities and indexed local file search and background indexing.
 - Arabic RTL layout, Material 3 light/dark/system themes.
 
 ## Build
@@ -34,7 +34,7 @@ The GitHub Actions workflow performs the same generation, downloads the multilin
 
 ## Security notes
 
-- The vault encrypts newly imported regular files with AES-GCM. Legacy vault files are migrated when the vault is unlocked with the previous PIN.
+- The vault encrypts newly imported regular files with AES-GCM; folder imports are currently skipped rather than stored unencrypted. Legacy vault files are migrated when the vault is unlocked with the previous PIN.
 - The vault PIN is not a substitute for a device lock screen. Keep a separate backup of important files.
 - Android's all-files access permission is used for core file-manager functionality and should be granted only if you trust the app.
 - Release APKs built by CI are unsigned unless a release-signing configuration is supplied by the maintainer.
