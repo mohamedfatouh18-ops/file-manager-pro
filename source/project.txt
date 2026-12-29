@@ -570,6 +570,18 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class FileEngineRepository(private val context: Context) {
+    private fun isSafeName(name: String): Boolean {
+        val value = name.trim()
+        return value.isNotEmpty() && value != "." && value != ".." &&
+            '/' !in value && '\\' !in value && '\u0000' !in value
+    }
+
+    private fun isSameOrInside(parent: File, child: File): Boolean {
+        val parentPath = parent.canonicalFile.path
+        val childPath = child.canonicalFile.path
+        return childPath == parentPath || childPath.startsWith(parentPath + File.separator)
+    }
+
     private val trashDir = File(context.filesDir, "trash").apply { mkdirs() }
 
     suspend fun listDirectory(
@@ -675,13 +687,19 @@ class FileEngineRepository(private val context: Context) {
     }
 
     suspend fun createFolder(parentPath: String, name: String): Boolean =
-        withContext(Dispatchers.IO) { File(parentPath, name).mkdirs() }
+        withContext(Dispatchers.IO) {
+            if (!isSafeName(name)) return@withContext false
+            File(parentPath, name.trim()).mkdirs()
+        }
 
     suspend fun createTextFile(parentPath: String, name: String, content: String): Boolean =
         withContext(Dispatchers.IO) {
             runCatching {
-                val f = File(parentPath, if (name.endsWith(".txt")) name else "$name.txt")
-                f.writeText(content)
+                val safeName = name.trim().let { if (it.endsWith(".txt", ignoreCase = true)) it else "$it.txt" }
+                if (!isSafeName(safeName)) return@withContext false
+                val file = File(parentPath, safeName)
+                if (!file.createNewFile()) return@withContext false
+                file.writeText(content)
                 true
             }.getOrDefault(false)
         }
@@ -689,7 +707,9 @@ class FileEngineRepository(private val context: Context) {
     suspend fun rename(path: String, newName: String): Boolean = withContext(Dispatchers.IO) {
         val src = File(path)
         if (!src.exists()) return@withContext false
-        val dst = File(src.parentFile, newName)
+        if (!isSafeName(newName)) return@withContext false
+        val dst = File(src.parentFile, newName.trim())
+        if (dst.exists() && dst.canonicalFile != src.canonicalFile) return@withContext false
         src.renameTo(dst)
     }
 
@@ -698,7 +718,8 @@ class FileEngineRepository(private val context: Context) {
         val dest = File(destDir).apply { mkdirs() }
         for (p in paths) {
             val src = File(p)
-            if (src.exists()) {
+            if (src.exists() && src.canonicalFile != dest.canonicalFile &&
+                !(src.isDirectory && isSameOrInside(src, dest))) {
                 var dst = File(dest, src.name)
                 var i = 1
                 while (dst.exists()) {
@@ -720,7 +741,8 @@ class FileEngineRepository(private val context: Context) {
         val dest = File(destDir).apply { mkdirs() }
         for (p in paths) {
             val src = File(p)
-            if (src.exists() && src.parentFile?.absolutePath != dest.absolutePath) {
+            if (src.exists() && src.parentFile?.canonicalPath != dest.canonicalPath &&
+                !(src.isDirectory && isSameOrInside(src, dest))) {
                 var dst = File(dest, src.name)
                 var i = 1
                 while (dst.exists()) {
