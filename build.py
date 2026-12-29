@@ -141,9 +141,17 @@ class VaultManager(private val context: Context) {
         activeKey = SecretKeySpec(keyBytes, "AES")
     }
 
+    private fun legacyHash(pin: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return digest.digest(pin.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
     fun verifyPin(pin: String): Boolean {
-        val saltText = prefs.getString(saltKey, null) ?: return false
+        val saltText = prefs.getString(saltKey, null)
         val expectedText = prefs.getString(hashKey, null) ?: return false
+        if (saltText == null) return MessageDigest.isEqual(
+            legacyHash(pin).toByteArray(), expectedText.toByteArray()
+        )
         return runCatching {
             val candidate = derive(pin, Base64.decode(saltText, Base64.NO_WRAP))
             MessageDigest.isEqual(candidate, Base64.decode(expectedText, Base64.NO_WRAP))
@@ -152,8 +160,15 @@ class VaultManager(private val context: Context) {
 
     @Synchronized
     fun unlock(pin: String): Boolean {
-        val saltText = prefs.getString(saltKey, null) ?: return false
+        val saltText = prefs.getString(saltKey, null)
         val expectedText = prefs.getString(hashKey, null) ?: return false
+        // Upgrade PINs created by the previous SHA-256-only vault implementation.
+        if (saltText == null) {
+            if (!MessageDigest.isEqual(legacyHash(pin).toByteArray(), expectedText.toByteArray())) return false
+            setPin(pin)
+            migrateLegacyFiles()
+            return true
+        }
         val keyBytes = runCatching {
             derive(pin, Base64.decode(saltText, Base64.NO_WRAP))
         }.getOrNull() ?: return false
@@ -257,10 +272,7 @@ class VaultManager(private val context: Context) {
                 index++
             }
             val temp = File(vaultDir, destination.name + ".tmp")
-            val success = runCatching {
-                writeEncrypted(source, temp, key) && false
-            }.getOrDefault(false)
-            // writeEncrypted returns Unit; keep the copy transactional and delete the source only after rename.
+            // Keep the copy transactional and delete the source only after the encrypted file is committed.
             val written = runCatching {
                 if (!temp.exists() || temp.length() <= 16) writeEncrypted(source, temp, key)
                 temp.length() > 16 && temp.renameTo(destination)
@@ -279,7 +291,7 @@ class VaultManager(private val context: Context) {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                     if (cursor.moveToFirst()) {
                         val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (index >= 0) name = cursor.getString(index) ?: name
+                        if (index >= 0) name = File(cursor.getString(index) ?: name).name
                     }
                 }
                 var destination = File(vaultDir, name)
@@ -295,6 +307,52 @@ class VaultManager(private val context: Context) {
             }
         }
         return count
+    }
+
+    @Synchronized
+    fun changePin(oldPin: String, newPin: String): Boolean {
+        if (newPin.length < 4 || !verifyPin(oldPin)) return false
+        val oldKey = activeKey ?: return false
+        val newSalt = ByteArray(16).also(random::nextBytes)
+        val newBytes = derive(newPin, newSalt)
+        val newKey = SecretKeySpec(newBytes, "AES")
+        val files = vaultDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: emptyList()
+        val staged = mutableListOf<Triple<File, File, File>>()
+        try {
+            for (file in files) {
+                val plain = File(vaultDir, file.name + ".rekey-plain")
+                val encrypted = File(vaultDir, file.name + ".rekey-new")
+                if (!decryptToFile(file, plain, oldKey)) throw IllegalStateException("Could not decrypt vault item")
+                writeEncrypted(plain, encrypted, newKey)
+                plain.delete()
+                if (encrypted.length() <= 16) throw IllegalStateException("Could not encrypt vault item")
+                staged.add(Triple(file, encrypted, File(vaultDir, file.name + ".rekey-old")))
+            }
+            for ((original, replacement, backup) in staged) {
+                if (!original.renameTo(backup)) throw IllegalStateException("Could not stage vault item")
+                if (!replacement.renameTo(original)) {
+                    backup.renameTo(original)
+                    throw IllegalStateException("Could not replace vault item")
+                }
+            }
+            staged.forEach { it.third.delete() }
+            prefs.edit()
+                .putString(saltKey, encoded(newSalt))
+                .putString(hashKey, encoded(newBytes))
+                .apply()
+            activeKey = newKey
+            return true
+        } catch (_: Exception) {
+            staged.forEach { (original, replacement, backup) ->
+                if (backup.exists()) {
+                    original.delete()
+                    backup.renameTo(original)
+                }
+                replacement.delete()
+                File(vaultDir, original.name + ".rekey-plain").delete()
+            }
+            return false
+        }
     }
 
     fun restoreFile(vaultPath: String, destDir: String): Boolean {
