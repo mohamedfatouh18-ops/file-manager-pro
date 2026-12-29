@@ -127,6 +127,12 @@ class VaultManager(private val context: Context) {
         }
     }
 
+    private fun verifier(keyBytes: ByteArray): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update("FileManagerProVaultVerifier".toByteArray())
+        return digest.digest(keyBytes)
+    }
+
     private fun encoded(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
 
     fun hasPin(): Boolean = !prefs.getString(hashKey, null).isNullOrEmpty()
@@ -138,7 +144,7 @@ class VaultManager(private val context: Context) {
         val keyBytes = derive(pin, salt)
         prefs.edit()
             .putString(saltKey, encoded(salt))
-            .putString(hashKey, encoded(keyBytes))
+            .putString(hashKey, encoded(verifier(keyBytes)))
             .apply()
         activeKey = SecretKeySpec(keyBytes, "AES")
     }
@@ -156,7 +162,7 @@ class VaultManager(private val context: Context) {
         )
         return runCatching {
             val candidate = derive(pin, Base64.decode(saltText, Base64.NO_WRAP))
-            MessageDigest.isEqual(candidate, Base64.decode(expectedText, Base64.NO_WRAP))
+            MessageDigest.isEqual(verifier(candidate), Base64.decode(expectedText, Base64.NO_WRAP))
         }.getOrDefault(false)
     }
 
@@ -174,7 +180,7 @@ class VaultManager(private val context: Context) {
         val keyBytes = runCatching {
             derive(pin, Base64.decode(saltText, Base64.NO_WRAP))
         }.getOrNull() ?: return false
-        if (!MessageDigest.isEqual(keyBytes, runCatching {
+        if (!MessageDigest.isEqual(verifier(keyBytes), runCatching {
                 Base64.decode(expectedText, Base64.NO_WRAP)
             }.getOrDefault(ByteArray(0)))) return false
         activeKey = SecretKeySpec(keyBytes, "AES")
@@ -358,7 +364,7 @@ class VaultManager(private val context: Context) {
             staged.forEach { it.third.delete() }
             prefs.edit()
                 .putString(saltKey, encoded(newSalt))
-                .putString(hashKey, encoded(newBytes))
+                .putString(hashKey, encoded(verifier(newBytes)))
                 .apply()
             activeKey = newKey
             return true
