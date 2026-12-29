@@ -2105,6 +2105,129 @@ fun AppRoot() {
 '''
 }
 
+
+OVERRIDES.update({
+    "app/src/main/java/com/example/profilemanager/ui/ExternalStorageScreen.kt": r'''@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.documentfile.provider.DocumentFile
+
+@Composable
+fun ExternalStorageScreen() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("external_storage", 0) }
+    var rootUri by remember { mutableStateOf(prefs.getString("tree_uri", null)?.let(Uri::parse)) }
+    var currentUri by remember { mutableStateOf(rootUri) }
+    var files by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var status by remember { mutableStateOf("اختر بطاقة SD أو وحدة USB أو مجلدًا لمنحه للتطبيق") }
+    var refreshKey by remember { mutableIntStateOf(0) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+                prefs.edit().putString("tree_uri", uri.toString()).apply()
+                rootUri = uri
+                currentUri = uri
+                status = "تم ربط وحدة التخزين الخارجية"
+                refreshKey++
+            }.onFailure { status = "تعذر حفظ صلاحية وحدة التخزين: ${it.message}" }
+        }
+    }
+
+    LaunchedEffect(currentUri, refreshKey) {
+        files = currentUri?.let { uri ->
+            DocumentFile.fromTreeUri(context, rootUri ?: uri)?.let { root ->
+                fun find(doc: DocumentFile, target: Uri): DocumentFile? {
+                    if (doc.uri == target) return doc
+                    return doc.listFiles().firstNotNullOfOrNull { child ->
+                        if (child.isDirectory) find(child, target) else null
+                    }
+                }
+                val current = if (uri == root.uri) root else find(root, uri)
+                current?.listFiles()?.sortedWith(compareBy<DocumentFile> { !it.isDirectory }.thenBy { it.name?.lowercase().orEmpty() })
+            }
+        }.orEmpty()
+    }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp)) {
+                Text("بطاقات الذاكرة وUSB OTG", style = MaterialTheme.typography.titleLarge)
+                Text(status, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { picker.launch(rootUri) }) { Text(if (rootUri == null) "ربط وحدة تخزين" else "تغيير الوحدة") }
+                    if (rootUri != null) OutlinedButton(onClick = {
+                        currentUri = rootUri
+                        refreshKey++
+                    }) { Icon(Icons.Default.Refresh, null); Text(" تحديث") }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (rootUri != null && currentUri != rootUri) {
+            TextButton(onClick = {
+                val parent = files.firstOrNull()?.parentFile
+                currentUri = parent?.uri ?: rootUri
+            }) { Icon(Icons.Default.ArrowBack, null); Text("رجوع") }
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(files, key = { it.uri.toString() }) { item ->
+                ListItem(
+                    headlineContent = { Text(item.name ?: "بدون اسم") },
+                    supportingContent = { Text(if (item.isDirectory) "مجلد" else item.type ?: "ملف") },
+                    leadingContent = { Icon(Icons.Default.Folder, null) },
+                    modifier = Modifier.clickable {
+                        if (item.isDirectory) currentUri = item.uri
+                        else {
+                            val mime = item.type ?: "*/*"
+                            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(item.uri, mime)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            runCatching { context.startActivity(intent) }
+                                .onFailure { status = "لا يوجد تطبيق لفتح هذا الملف" }
+                        }
+                    }
+                )
+                HorizontalDivider()
+            }
+        }
+        if (rootUri != null) {
+            TextButton(onClick = {
+                prefs.edit().remove("tree_uri").apply()
+                rootUri = null
+                currentUri = null
+                files = emptyList()
+                status = "تم فصل وحدة التخزين من التطبيق"
+            }) { Text("فصل الوحدة") }
+        }
+    }
+}
+''',
+})
+
 for path, body in OVERRIDES.items():
     files[path] = body
 
