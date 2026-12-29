@@ -520,6 +520,32 @@ class AiEngine(private val context: Context) {
 }
 
 ''',
+    "app/src/main/java/com/example/profilemanager/ai/IndexingWorker.kt": r'''package com.example.profilemanager.ai
+
+import android.content.Context
+import android.os.Environment
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import com.example.profilemanager.ProFileManagerApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+class IndexingWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? ProFileManagerApp ?: return Result.success()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val root = Environment.getExternalStorageDirectory()
+                app.aiEngine.clearIndex()
+                root.walkTopDown().maxDepth(5)
+                    .filter { it.isFile && !it.name.startsWith(".") }
+                    .take(2_000)
+                    .forEach { file -> app.aiEngine.indexFile(file.absolutePath, file.name) }
+                Result.success()
+            }.getOrElse { Result.retry() }
+        }
+    }
+''',
     "app/src/main/java/com/example/profilemanager/ui/Components.kt": r'''package com.example.profilemanager.ui
 
 import android.Manifest
