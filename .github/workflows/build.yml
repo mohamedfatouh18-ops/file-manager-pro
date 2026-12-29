@@ -29,14 +29,6 @@ jobs:
       - name: Generate Android project
         run: python3 build.py
 
-      - name: Download multilingual semantic model
-        run: |
-          D=project/app/src/main/assets/minilm
-          B=https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main
-          mkdir -p "$D"
-          curl --fail --location --retry 3 -o "$D/model.onnx" "$B/onnx/model_quantized.onnx"
-          curl --fail --location --retry 3 -o "$D/tokenizer.json" "$B/tokenizer.json"
-
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
