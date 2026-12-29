@@ -1708,7 +1708,6 @@ import androidx.compose.ui.unit.dp
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.profilemanager.ProFileManagerApp
-import com.example.profilemanager.ai.CommandParser
 import com.example.profilemanager.ai.IndexingWorker
 import com.example.profilemanager.data.FileItem
 import com.example.profilemanager.data.toFileItem
@@ -1750,7 +1749,7 @@ fun AiToolsScreen(app: ProFileManagerApp) {
         item {
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("أدوات الذكاء والبحث الدلالي", style = MaterialTheme.typography.headlineMedium)
+                    Text("أدوات الملفات الذكية", style = MaterialTheme.typography.headlineMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(status, style = MaterialTheme.typography.bodyMedium)
                     Text("الملفات المفهرسة حالياً: $indexedCount", style = MaterialTheme.typography.bodyMedium)
@@ -1764,7 +1763,7 @@ fun AiToolsScreen(app: ProFileManagerApp) {
                 status = "بدأت الفهرسة في الخلفية، انتظر قليلاً ثم ابحث"
                 indexedCount = app.aiEngine.countIndexed()
             }, modifier = Modifier.fillMaxWidth()) {
-                Text("فهرسة الملفات للبحث الدلالي (WorkManager)")
+                Text("فهرسة الملفات للبحث السريع")
             }
         }
 
@@ -1774,25 +1773,25 @@ fun AiToolsScreen(app: ProFileManagerApp) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text("ابحث دلالياً أو اكتب أمراً (بحث، حذف، ضغط، ترجمة)") },
+                        label = { Text("ابحث باسم الملف أو جزء من المسار") },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
                     Button(onClick = {
                         scope.launch {
-                            val parsed = CommandParser.parse(query)
                             val root = Environment.getExternalStorageDirectory().absolutePath
-                            val indexedPaths = app.aiEngine.search(query, 30)
-                            val indexedItems = indexedPaths.map { File(it).toFileItem() }.filter { File(it.path).exists() }
+                            val indexedItems = withContext(Dispatchers.IO) {
+                                app.aiEngine.search(query, 30).mapNotNull { path ->
+                                    val file = File(path)
+                                    if (file.exists()) file.toFileItem() else null
+                                }
+                            }
                             val localItems = app.fileEngineRepository.searchLocal(root, query, false, 50)
-                            val merged = (indexedItems + localItems).distinctBy { it.path }
-                            val semantic = app.semanticSearchEngine.search(query, merged, 20)
-                            val finalList = (semantic + merged).distinctBy { it.path }.take(30)
-                            results = finalList
-                            indexedCount = app.aiEngine.countIndexed()
-                            status = "الأمر: $parsed • النتائج: ${results.size} • المفهرس: $indexedCount"
+                            results = (indexedItems + localItems).distinctBy { it.path }.take(30)
+                            indexedCount = withContext(Dispatchers.IO) { app.aiEngine.countIndexed() }
+                            status = "نتائج البحث: ${results.size} • الملفات المفهرسة: $indexedCount"
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("تنفيذ البحث الذكي") }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("بحث الآن") }
                 }
             }
         }
