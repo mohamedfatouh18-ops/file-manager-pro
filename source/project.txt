@@ -84,8 +84,8 @@ android {
         applicationId = "com.example.profilemanager"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.1"
+        versionCode = 4
+        versionName = "2.2"
     }
 
     buildTypes {
@@ -1035,6 +1035,7 @@ class IndexingWorker(appContext: Context, params: WorkerParameters) : CoroutineW
 package com.example.profilemanager.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
@@ -1082,9 +1083,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.profilemanager.data.FileItem
 
-@Composable
-fun hasStoragePermission(): Boolean {
-    val context = LocalContext.current
+fun checkStoragePermission(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         Environment.isExternalStorageManager()
     } else {
@@ -1093,6 +1092,12 @@ fun hasStoragePermission(): Boolean {
             Manifest.permission.READ_EXTERNAL_STORAGE
         ) == PackageManager.PERMISSION_GRANTED
     }
+}
+
+@Composable
+fun hasStoragePermission(): Boolean {
+    val context = LocalContext.current
+    return checkStoragePermission(context)
 }
 
 @Composable
@@ -1109,10 +1114,10 @@ fun StoragePermissionCard(onRequest: () -> Unit) {
                 Text("مطلوب صلاحية الوصول للملفات", style = MaterialTheme.typography.titleMedium)
             }
             Spacer(Modifier.height(4.dp))
-            Text("لمنح صلاحية إدارة الملفات (MANAGE_EXTERNAL_STORAGE) اضغط الزر أدناه.", style = MaterialTheme.typography.bodyMedium)
+            Text("لمنح صلاحية إدارة الملفات اضغط الزر أدناه ثم فعّل خيار السماح بإدارة جميع الملفات.", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(8.dp))
             Button(onClick = onRequest) {
-                Text("منح الصلاحية")
+                Text("منح صلاحية إدارة الملفات")
             }
         }
     }
@@ -1274,6 +1279,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -1285,8 +1291,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.example.profilemanager.ProFileManagerApp
 import com.example.profilemanager.data.FileItem
 import com.example.profilemanager.data.Settings
@@ -1432,22 +1441,53 @@ private fun FilePane(
     var previewContent by remember { mutableStateOf<Pair<String, String>?>(null) }
     var confirmPermanentDelete by remember { mutableStateOf(false) }
 
-    LaunchedEffect(initialPath) {
-        currentPath = initialPath
-        showTrash = false
+    var permissionGranted by remember { mutableStateOf(checkStoragePermission(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionGranted = checkStoragePermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+    val runtimePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        permissionGranted = result.values.any { it } || checkStoragePermission(context)
+    }
 
     fun requestPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = Uri.parse("package:${context.packageName}")
+            val pkgUri = Uri.parse("package:${context.packageName}")
+            val intents = listOf(
+                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri),
+                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+            )
+            for (intent in intents) {
+                try {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                    return
+                } catch (_: Exception) {
                 }
-                permLauncher.launch(intent)
             }
+        } else {
+            runtimePermLauncher.launch(
+                arrayOf(
+                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
         }
+    }
+
+    LaunchedEffect(initialPath) {
+        currentPath = initialPath
+        showTrash = false
     }
 
     suspend fun refresh() {
@@ -1470,7 +1510,7 @@ private fun FilePane(
     }
 
     Column(modifier = modifier.background(MaterialTheme.colorScheme.surface)) {
-        if (!hasStoragePermission()) {
+        if (!permissionGranted) {
             StoragePermissionCard(onRequest = { requestPermission() })
         }
 
@@ -2616,7 +2656,7 @@ fun SettingsScreen(app: ProFileManagerApp) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("File Manager Pro v2.1", style = MaterialTheme.typography.bodyMedium)
+                Text("File Manager Pro v2.2", style = MaterialTheme.typography.bodyMedium)
                 Text("تطبيق إدارة ملفات احترافي بتصميم Solid Explorer / Material 3", style = MaterialTheme.typography.bodyMedium)
             }
         }
