@@ -2366,7 +2366,7 @@ fun SettingsScreen(app: ProFileManagerApp) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("File Manager Pro v2.0", style = MaterialTheme.typography.bodyMedium)
+                Text("File Manager Pro v2.1.0", style = MaterialTheme.typography.bodyMedium)
                 Text("تطبيق إدارة ملفات احترافي بتصميم Material 3", style = MaterialTheme.typography.bodyMedium)
             }
         }
