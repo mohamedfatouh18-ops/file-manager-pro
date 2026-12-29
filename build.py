@@ -1004,21 +1004,7 @@ fun FilesScreen(app: ProFileManagerApp) {
                                 refresh()
                             }
                         }) { Text("للسلة") }
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                val selectedItems = selected.mapNotNull { path -> items.find { it.path == path } }
-                                val hasFolders = selectedItems.any { it.isDirectory }
-                                val n = withContext(Dispatchers.IO) { app.vaultManager.importFiles(selected.toList()) }
-                                statusMsg = when {
-                                    n > 0 && hasFolders -> "تم تشفير ونقل $n ملف؛ تم تجاهل المجلدات"
-                                    n > 0 -> "تم تشفير ونقل $n ملف إلى الخزنة"
-                                    hasFolders -> "الخزنة تدعم الملفات فقط حالياً؛ لم يتم نقل المجلدات"
-                                    else -> "تعذر نقل الملفات إلى الخزنة"
-                                }
-                                selected = emptySet()
-                                refresh()
-                            }
-                        }) { Text("للخزنة") }
+
                         OutlinedButton(onClick = {
                             scope.launch {
                                 val zipOut = File(currentPath, "archive_${System.currentTimeMillis()}.zip")
