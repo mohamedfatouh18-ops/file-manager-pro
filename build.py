@@ -380,11 +380,12 @@ class VaultManager(private val context: Context) {
 }
 ''',
     "app/src/main/java/com/example/profilemanager/ai/AiEngine.kt": r'''package com.example.profilemanager.ai
-
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 
 data class DuplicateImageItem(
     val duplicate: String,
@@ -392,84 +393,104 @@ data class DuplicateImageItem(
     val similarity: Float
 )
 
+/**
+ * On-device file index and exact duplicate detector.
+ * Uses standard SQLite tables for compatibility with older Android SQLite builds.
+ */
 class AiEngine(private val context: Context) {
     private val db: SQLiteDatabase by lazy {
-        val f = File(context.filesDir, "ai_index.db")
-        SQLiteDatabase.openOrCreateDatabase(f, null).apply {
+        val databaseFile = File(context.filesDir, "ai_index.db")
+        SQLiteDatabase.openOrCreateDatabase(databaseFile, null).apply {
             execSQL(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS files_fts " +
-                    "USING fts5(path, name, tokenize='unicode61 remove_diacritics=1')"
+                "CREATE TABLE IF NOT EXISTS files_index (" +
+                    "path TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)"
             )
+            execSQL("CREATE INDEX IF NOT EXISTS idx_files_index_name ON files_index(name)")
         }
     }
 
     fun indexFile(path: String, name: String) {
-        val cv = ContentValues()
-        cv.put("path", path)
-        cv.put("name", name)
-        db.insert("files_fts", null, cv)
+        val values = ContentValues().apply {
+            put("path", path)
+            put("name", name)
+        }
+        db.insertWithOnConflict("files_index", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     fun clearIndex() {
-        db.delete("files_fts", null, null)
+        db.delete("files_index", null, null)
     }
 
     fun countIndexed(): Int = runCatching {
-        db.rawQuery("SELECT COUNT(*) FROM files_fts", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else 0
+        db.rawQuery("SELECT COUNT(*) FROM files_index", null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
     }.getOrDefault(0)
 
     fun search(query: String, limit: Int = 30): List<String> {
-        val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        val safeFts = q.replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").trim()
-        if (safeFts.isNotEmpty()) {
-            runCatching {
-                db.rawQuery(
-                    "SELECT path FROM files_fts WHERE files_fts MATCH ? LIMIT ?",
-                    arrayOf("$safeFts*", limit.toString())
-                ).use { c ->
-                    while (c.moveToNext()) out.add(c.getString(0))
-                }
+        val normalized = query.trim().lowercase()
+        if (normalized.isEmpty()) return emptyList()
+        val pattern = "%$normalized%"
+        val prefix = "$normalized%"
+        val result = mutableListOf<String>()
+        runCatching {
+            db.rawQuery(
+                "SELECT path FROM files_index " +
+                    "WHERE lower(name) LIKE ? OR lower(path) LIKE ? " +
+                    "ORDER BY CASE WHEN lower(name) = ? THEN 0 " +
+                    "WHEN lower(name) LIKE ? THEN 1 ELSE 2 END, name COLLATE NOCASE " +
+                    "LIMIT ?",
+                arrayOf(pattern, pattern, normalized, prefix, limit.coerceIn(1, 500).toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) result.add(cursor.getString(0))
             }
         }
-        if (out.size < limit) {
-            runCatching {
-                db.rawQuery(
-                    "SELECT path FROM files_fts WHERE name LIKE ? LIMIT ?",
-                    arrayOf("%$q%", limit.toString())
-                ).use { c ->
-                    while (c.moveToNext()) {
-                        val p = c.getString(0)
-                        if (!out.contains(p)) out.add(p)
-                    }
-                }
-            }
-        }
-        return out.take(limit)
+        return result
     }
 
+    private fun sha256(file: File): String? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
+
+    /** Finds byte-for-byte identical images, not merely files with equal sizes. */
     fun findDuplicateImages(rootPath: String, max: Int): List<DuplicateImageItem> {
+        if (max <= 0) return emptyList()
         val root = File(rootPath)
-        val images = root.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase() in listOf("jpg", "jpeg", "png", "webp") }
-            .take(max * 10)
-            .toList()
-        val out = mutableListOf<DuplicateImageItem>()
-        val bySize = images.groupBy { it.length() }
-        for ((_, group) in bySize) {
-            if (group.size > 1) {
-                val first = group.first()
-                for (i in 1 until group.size) {
-                    out.add(DuplicateImageItem(group[i].absolutePath, first.absolutePath, 0.92f))
+        val images = runCatching {
+            root.walkTopDown().maxDepth(8)
+                .filter { it.isFile && it.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp") }
+                .take((max * 100).coerceAtMost(2_000))
+                .toList()
+        }.getOrDefault(emptyList())
+
+        val hashes = mutableMapOf<String, MutableList<File>>()
+        images.groupBy { it.length() }.values.filter { it.size > 1 }.flatten().forEach { file ->
+            val hash = sha256(file) ?: return@forEach
+            hashes.getOrPut(hash) { mutableListOf() }.add(file)
+        }
+
+        val duplicates = mutableListOf<DuplicateImageItem>()
+        hashes.values.filter { it.size > 1 }.forEach { group ->
+            val original = group.first()
+            group.drop(1).forEach { duplicate ->
+                if (duplicates.size < max) {
+                    duplicates.add(DuplicateImageItem(duplicate.absolutePath, original.absolutePath, 1f))
                 }
             }
         }
-        return out.take(max)
+        return duplicates
     }
 }
+
 ''',
     "app/src/main/java/com/example/profilemanager/ui/Components.kt": r'''package com.example.profilemanager.ui
 
