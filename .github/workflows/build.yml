@@ -1,14 +1,20 @@
+
 name: Build APK
 on:
   push:
-    paths: ['**.txt', 'build.py', '.github/workflows/build.yml']
+    branches: [main]
+    paths: ['**.txt', '**.py', '.github/workflows/build.yml']
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 build.py
+      - name: Generate project
+        shell: bash
+        run: (python3 build.py && python3 fix.py) 2>&1 | tee build.log
       - name: Download semantic model
         run: |
           D=project/app/src/main/assets/minilm
@@ -20,10 +26,24 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.11.1' }
-      - run: gradle assembleDebug
-        working-directory: project
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-debug
-          retention-days: 3
-          path: project/app/build/outputs/apk/debug/*.apk
+      - name: Build
+        shell: bash
+        run: cd project && gradle assembleDebug 2>&1 | tee -a ../build.log
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp project/app/build/outputs/apk/debug/app-debug.apk FileManagerPro.apk
+          gh release create build-${{ github.run_number }} FileManagerPro.apk --title "File Manager Pro #${{ github.run_number }}" --notes "APK"
+      - name: Save error log
+        if: failure()
+        run: |
+          mkdir -p logs
+          echo "run ${{ github.run_number }}" > logs/error.txt
+          grep -E -A4 '^e: |error:|not applied|What went wrong|Traceback|Error:' build.log | head -150 >> logs/error.txt || true
+          git config user.name ci
+          git config user.email ci@users.noreply.github.com
+          git checkout -B build-logs
+          git add -f logs/error.txt
+          git commit -m "build log"
+          git push -f origin build-logs
