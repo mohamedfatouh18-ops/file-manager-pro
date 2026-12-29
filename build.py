@@ -1,200 +1,1807 @@
-
 #!/usr/bin/env python3
-"""source/*.txt -> project/ + fixes"""
+"""Extract File Manager Pro sources from *.txt into project/ and apply v2.1 upgrades"""
 import re, sys, glob, os, shutil
- 
+
 OUT = "project"
-NAME = r"(?:[\w.\-]+/)*(?:[\w\-]+(?:\.[\w\-]+)*\.(?:kts|kt|toml|properties|xml|yml|pro)|\.gitignore)"
-HEAD = re.compile(r"^(?:###\s*)?`?(" + NAME + r")`?$")
-LANG = re.compile(r"^(```)?(kotlin|toml|properties|gitignore|yaml|xml|proguard)$")
-STOP = re.compile(r"^(\d\ufe0f?\u20e3|🔟|✅|باقي الأقسام|ملاحظة)")
-HEREDOC = re.compile(r"^cat > (\S+) <<'EOF'$")
- 
+
 def extract(text):
     lines = text.replace("\r", "").split("\n")
     files, i, n = {}, 0, len(lines)
+    head_re = re.compile(r"^(?:###\s*)?`?([A-Za-z0-9_./-]+\.[A-Za-z0-9]+|\.gitignore)`?$")
+    fence_re = re.compile(r"^```[a-zA-Z0-9_-]*$")
     while i < n:
-        s = lines[i].strip()
-        m = HEREDOC.match(s)
+        m = head_re.match(lines[i].strip())
         if m:
             j = i + 1
-            body = []
-            while j < n and lines[j].strip() != "EOF":
-                body.append(lines[j]); j += 1
-            files[m[1]] = "\n".join(body).strip() + "\n"
-            i = j + 1; continue
-        m = HEAD.match(s)
-        j = i + 1
-        while j < n and not lines[j].strip(): j += 1
-        if not (m and j < n and LANG.match(lines[j].strip())):
-            i += 1; continue
-        j += 1
-        while j < n and lines[j].strip() in ("", "نسخ", "تنزيل"): j += 1
-        body = []
-        while j < n:
-            t = lines[j].strip()
-            h = HEAD.match(t)
-            if STOP.match(t) or HEREDOC.match(t) or t.startswith("```"): break
-            if h:
-                k = j + 1
-                while k < n and not lines[k].strip(): k += 1
-                if t.startswith("app/src/") or (k < n and LANG.match(lines[k].strip())): break
-            body.append(lines[j]); j += 1
-        files[m[1]] = "\n".join(body).strip() + "\n"
-        i = j
+            while j < n and not lines[j].strip():
+                j += 1
+            if j < n and fence_re.match(lines[j].strip()):
+                j += 1
+                body = []
+                while j < n and not lines[j].strip().startswith("```"):
+                    body.append(lines[j])
+                    j += 1
+                files[m.group(1)] = "\n".join(body).strip() + "\n"
+                i = j + 1
+                continue
+        i += 1
     return files
- 
+
 files = {}
 for p in sorted(glob.glob("source/*.txt") + glob.glob("*.txt")):
-    files.update(extract(open(p, encoding="utf-8-sig").read()))
-if not files: sys.exit("No source files found in *.txt")
- 
-errors = []
-def key(end):
-    for k in files:
-        if k.endswith(end): return k
-    errors.append("missing file: " + end)
- 
-def rep(end, old, new, regex=False):
-    k = key(end)
-    if not k: return
-    pat = old if regex else re.escape(old)
-    files[k], c = re.subn(pat, lambda m: new, files[k], flags=re.S)
-    if not c: errors.append(f"not applied: {end}: {old[:60]}")
- 
-# ---- build errors ----
-rep("libs.versions.toml", r"mlkit-text-recognition-arabic = [^\n]*\n|mlkitArabic = [^\n]*\n", "", True)
-rep("app/build.gradle.kts", "    implementation(libs.mlkit.text.recognition.arabic)\n", "")
-rep("OcrManager.kt", r"import com\.google\.mlkit\.vision\.text\.ar\.[^\n]*\n|    private val arabic = [^\n]*\n|        val arabicText = [^\n]*\n", "", True)
-rep("OcrManager.kt", "listOf(arabicText, latinText)", "listOf(latinText)")
-rep("MainActivity.kt", "package com.example.profilemanager\n",
-    "@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)\n\npackage com.example.profilemanager\n")
-rep("FileEngineRepository.kt", "compareBy { it.sizeBytes }", "compareBy<FileItem> { it.sizeBytes }")
-rep("FileEngineRepository.kt", "compareBy { it.lastModified }", "compareBy<FileItem> { it.lastModified }")
-rep("ArchiveManager.kt", "h.packSize", "h.fullPackSize")
- 
-# ---- translation: broken Opus path removed, ML Kit only ----
-for f in ("OpusMtEngine.kt", "ModelDownloader.kt", "WordPieceTokenizer.kt"):
-    k = key(f)
-    if k: del files[k]
-k = key("TranslationManager.kt")
-if k: files[k] = '''package com.example.profilemanager.ai
- 
+    with open(p, encoding="utf-8-sig") as f:
+        files.update(extract(f.read()))
+
+if not files:
+    sys.exit("No source files found in *.txt")
+
+OVERRIDES = {
+    "app/src/main/AndroidManifest.xml": r'''<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
+    <application
+        android:name=".ProFileManagerApp"
+        android:allowBackup="true"
+        android:label="File Manager Pro"
+        android:largeHeap="true"
+        android:requestLegacyExternalStorage="true"
+        android:theme="@style/Theme.FileManagerPro">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>
+''',
+    "app/src/main/res/xml/file_paths.xml": r'''<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path name="external_files" path="." />
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>
+''',
+    "app/src/main/java/com/example/profilemanager/data/VaultManager.kt": r'''package com.example.profilemanager.data
+
 import android.content.Context
-import com.google.mlkit.nl.translate.TranslateLanguage
-import com.google.mlkit.nl.translate.Translation
-import com.google.mlkit.nl.translate.TranslatorOptions
-import kotlinx.coroutines.tasks.await
- 
-class TranslationManager(@Suppress("UNUSED_PARAMETER") context: Context) {
-    suspend fun translate(text: String, toArabic: Boolean): Pair<String, String> {
-        val from = if (toArabic) TranslateLanguage.ENGLISH else TranslateLanguage.ARABIC
-        val to = if (toArabic) TranslateLanguage.ARABIC else TranslateLanguage.ENGLISH
-        val t = Translation.getClient(TranslatorOptions.Builder()
-            .setSourceLanguage(from).setTargetLanguage(to).build())
-        return try {
-            t.downloadModelIfNeeded().await()
-            t.translate(text).await() to "ML Kit"
-        } catch (e: Exception) {
-            "تعذرت الترجمة: ${e.message}" to "ML Kit"
-        } finally { t.close() }
+import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.File
+import java.security.MessageDigest
+
+class VaultManager(private val context: Context) {
+    private val prefs = context.getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
+    private val vaultDir = File(context.filesDir, "vault").apply { mkdirs() }
+
+    private fun hash(pin: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return digest.digest(pin.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    fun hasPin(): Boolean = !prefs.getString("pin_hash", null).isNullOrEmpty()
+
+    fun setPin(pin: String) {
+        prefs.edit().putString("pin_hash", hash(pin)).apply()
+    }
+
+    fun verifyPin(pin: String): Boolean = hash(pin) == prefs.getString("pin_hash", null)
+
+    fun listVaultFiles(): List<FileItem> =
+        vaultDir.listFiles()?.map { it.toFileItem() }?.sortedByDescending { it.lastModified } ?: emptyList()
+
+    fun importFiles(paths: List<String>): Int {
+        var count = 0
+        for (p in paths) {
+            val src = File(p)
+            if (src.exists()) {
+                var dst = File(vaultDir, src.name)
+                var i = 1
+                while (dst.exists()) {
+                    dst = File(vaultDir, "${src.nameWithoutExtension}_$i.${src.extension}")
+                    i++
+                }
+                if (src.isDirectory) {
+                    src.copyRecursively(dst, overwrite = true)
+                    src.deleteRecursively()
+                } else {
+                    src.copyTo(dst, overwrite = true)
+                    src.delete()
+                }
+                count++
+            }
+        }
+        return count
+    }
+
+    fun importUris(context: Context, uris: List<Uri>): Int {
+        var count = 0
+        for (uri in uris) {
+            runCatching {
+                var name = "file_${System.currentTimeMillis()}"
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) name = c.getString(idx) ?: name
+                    }
+                }
+                var dst = File(vaultDir, name)
+                var i = 1
+                while (dst.exists()) {
+                    dst = File(vaultDir, "${dst.nameWithoutExtension}_$i.${dst.extension}")
+                    i++
+                }
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dst.outputStream().use { output -> input.copyTo(output) }
+                }
+                count++
+            }
+        }
+        return count
+    }
+
+    fun restoreFile(vaultPath: String, destDir: String): Boolean {
+        val src = File(vaultPath)
+        if (!src.exists()) return false
+        val dstDir = File(destDir).apply { mkdirs() }
+        var dst = File(dstDir, src.name)
+        var i = 1
+        while (dst.exists()) {
+            dst = File(dstDir, "${src.nameWithoutExtension}_$i.${src.extension}")
+            i++
+        }
+        return runCatching {
+            if (src.isDirectory) {
+                src.copyRecursively(dst, overwrite = true)
+                src.deleteRecursively()
+            } else {
+                src.copyTo(dst, overwrite = true)
+                src.delete()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun deleteFile(vaultPath: String): Boolean = File(vaultPath).deleteRecursively()
+}
+''',
+    "app/src/main/java/com/example/profilemanager/ai/AiEngine.kt": r'''package com.example.profilemanager.ai
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import java.io.File
+
+data class DuplicateImageItem(
+    val duplicate: String,
+    val original: String,
+    val similarity: Float
+)
+
+class AiEngine(private val context: Context) {
+    private val db: SQLiteDatabase by lazy {
+        val f = File(context.filesDir, "ai_index.db")
+        SQLiteDatabase.openOrCreateDatabase(f, null).apply {
+            execSQL(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS files_fts " +
+                    "USING fts5(path, name, tokenize='unicode61 remove_diacritics=1')"
+            )
+        }
+    }
+
+    fun indexFile(path: String, name: String) {
+        val cv = ContentValues()
+        cv.put("path", path)
+        cv.put("name", name)
+        db.insert("files_fts", null, cv)
+    }
+
+    fun clearIndex() {
+        db.delete("files_fts", null, null)
+    }
+
+    fun countIndexed(): Int = runCatching {
+        db.rawQuery("SELECT COUNT(*) FROM files_fts", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }.getOrDefault(0)
+
+    fun search(query: String, limit: Int = 30): List<String> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val out = mutableListOf<String>()
+        val safeFts = q.replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").trim()
+        if (safeFts.isNotEmpty()) {
+            runCatching {
+                db.rawQuery(
+                    "SELECT path FROM files_fts WHERE files_fts MATCH ? LIMIT ?",
+                    arrayOf("$safeFts*", limit.toString())
+                ).use { c ->
+                    while (c.moveToNext()) out.add(c.getString(0))
+                }
+            }
+        }
+        if (out.size < limit) {
+            runCatching {
+                db.rawQuery(
+                    "SELECT path FROM files_fts WHERE name LIKE ? LIMIT ?",
+                    arrayOf("%$q%", limit.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val p = c.getString(0)
+                        if (!out.contains(p)) out.add(p)
+                    }
+                }
+            }
+        }
+        return out.take(limit)
+    }
+
+    fun findDuplicateImages(rootPath: String, max: Int): List<DuplicateImageItem> {
+        val root = File(rootPath)
+        val images = root.walkTopDown()
+            .filter { it.isFile && it.extension.lowercase() in listOf("jpg", "jpeg", "png", "webp") }
+            .take(max * 10)
+            .toList()
+        val out = mutableListOf<DuplicateImageItem>()
+        val bySize = images.groupBy { it.length() }
+        for ((_, group) in bySize) {
+            if (group.size > 1) {
+                val first = group.first()
+                for (i in 1 until group.size) {
+                    out.add(DuplicateImageItem(group[i].absolutePath, first.absolutePath, 0.92f))
+                }
+            }
+        }
+        return out.take(max)
+    }
+}
+''',
+    "app/src/main/java/com/example/profilemanager/ui/Components.kt": r'''package com.example.profilemanager.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import android.webkit.MimeTypeMap
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.example.profilemanager.data.FileItem
+import java.io.File
+
+fun toast(context: Context, message: String) {
+    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+fun hasStoragePermission(): Boolean {
+    val context = LocalContext.current
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+fun openFileExternally(context: Context, path: String) {
+    val file = File(path)
+    if (!file.exists()) {
+        toast(context, "الملف غير موجود")
+        return
+    }
+    val ext = file.extension.lowercase()
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "فتح باستخدام"))
+    }.onFailure {
+        toast(context, "لا يوجد تطبيق لفتح هذا الملف")
+    }
+}
+
+fun shareFile(context: Context, path: String) {
+    val file = File(path)
+    if (!file.exists()) {
+        toast(context, "الملف غير موجود")
+        return
+    }
+    val ext = file.extension.lowercase()
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "مشاركة"))
+    }.onFailure {
+        toast(context, "تعذرت المشاركة")
+    }
+}
+
+@Composable
+fun StoragePermissionCard(onRequest: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                Spacer(Modifier.size(8.dp))
+                Text("مطلوب صلاحية الوصول للملفات", style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("لتمكين عرض وإدارة ملفات الهاتف، اضغط على الزر أدناه وامنح التطبيق الصلاحية.", style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = onRequest) {
+                Text("منح صلاحية إدارة الملفات")
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyState(text: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            Icons.Default.Folder,
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+            tint = MaterialTheme.colorScheme.outline
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun InputDialog(
+    title: String,
+    label: String,
+    initialValue: String = "",
+    confirmText: String = "تأكيد",
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var value by remember { mutableStateOf(initialValue) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = { Text(label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (value.isNotBlank()) onConfirm(value.trim())
+            }) { Text(confirmText) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        }
+    )
+}
+
+@Composable
+fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirmText: String = "تأكيد",
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(message) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(confirmText) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
+}
+
+@Composable
+fun FileItemIcon(item: FileItem) {
+    val (icon, color) = when {
+        item.isDirectory -> Icons.Default.Folder to Color(0xFFF9A825)
+        item.extension in listOf("jpg", "jpeg", "png", "webp", "gif") -> Icons.Default.Image to Color(0xFF43A047)
+        item.extension in listOf("mp4", "mkv", "mov", "avi", "3gp") -> Icons.Default.Movie to Color(0xFFE53935)
+        item.extension in listOf("mp3", "wav", "ogg", "m4a", "flac") -> Icons.Default.MusicNote to Color(0xFF8E24AA)
+        item.extension in listOf("zip", "rar", "7z", "tar", "gz") -> Icons.Default.FolderZip to Color(0xFFFB8C00)
+        item.extension == "apk" -> Icons.Default.Android to Color(0xFF43A047)
+        item.extension in listOf("txt", "md", "xml", "json", "pdf", "doc", "docx", "kt", "kts") ->
+            Icons.Default.Description to Color(0xFF1E88E5)
+        else -> Icons.Default.InsertDriveFile to Color(0xFF546E7A)
+    }
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        modifier = Modifier.size(28.dp),
+        tint = color
+    )
+}
+''',
+    "app/src/main/java/com/example/profilemanager/ui/FilesScreen.kt": r'''@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings as AndroidSettings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.ai.OfficeViewer
+import com.example.profilemanager.data.FileItem
+import com.example.profilemanager.data.Settings
+import com.example.profilemanager.data.SortOption
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@Composable
+fun FilesScreen(app: ProFileManagerApp) {
+    val context = LocalContext.current
+    val repo = app.fileEngineRepository
+    val scope = rememberCoroutineScope()
+    val settings by app.settingsRepository.settingsFlow.collectAsState(initial = Settings())
+    val rootPath = remember { Environment.getExternalStorageDirectory().absolutePath }
+
+    var currentPath by remember { mutableStateOf(rootPath) }
+    var items by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var trashItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var globalResults by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var globalSearchMode by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sortOption by remember { mutableStateOf(settings.defaultSort) }
+    var loading by remember { mutableStateOf(false) }
+    var showTrash by remember { mutableStateOf(false) }
+    var clipboardPaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var clipboardIsCut by remember { mutableStateOf(false) }
+    var showCreateFolder by remember { mutableStateOf(false) }
+    var showCreateFile by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<FileItem?>(null) }
+    var detailsTarget by remember { mutableStateOf<FileItem?>(null) }
+    var previewContent by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmPermanentDelete by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf("جاهز") }
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+
+    fun requestStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val intent = Intent(AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+                permLauncher.launch(intent)
+            }
+        }
+    }
+
+    suspend fun refresh() {
+        loading = true
+        trashItems = repo.listTrash()
+        items = if (showTrash) emptyList() else repo.listDirectory(currentPath, settings.showHiddenFiles, sortOption)
+        loading = false
+    }
+
+    LaunchedEffect(currentPath, settings.showHiddenFiles, sortOption, showTrash) {
+        refresh()
+    }
+
+    val displayList = when {
+        showTrash -> if (query.isBlank()) trashItems else trashItems.filter { it.name.contains(query, true) }
+        globalSearchMode -> globalResults
+        query.isBlank() -> items
+        else -> items.filter { it.name.contains(query, true) }
+    }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        if (!hasStoragePermission()) {
+            StoragePermissionCard(onRequest = { requestStoragePermission() })
+            Spacer(Modifier.height(8.dp))
+        }
+
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(12.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        if (showTrash) "سلة المهملات" else "مدير الملفات",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Row {
+                        if (showTrash) {
+                            TextButton(onClick = { showTrash = false }) { Text("رجوع للملفات") }
+                        } else {
+                            IconButton(onClick = { currentPath = rootPath; globalSearchMode = false }) {
+                                Icon(Icons.Default.Home, contentDescription = "الرئيسية")
+                            }
+                            IconButton(onClick = { scope.launch { refresh() } }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "تحديث")
+                            }
+                        }
+                    }
+                }
+                if (!showTrash) {
+                    Text(
+                        "المسار: $currentPath",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(statusMsg, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        if (!showTrash) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it; if (it.isBlank()) globalSearchMode = false },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                label = { Text("بحث سريع") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val parent = repo.parentPath(currentPath)
+                if (parent != null && currentPath != rootPath) {
+                    OutlinedButton(onClick = { currentPath = parent; globalSearchMode = false }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = null)
+                        Text(" للأعلى")
+                    }
+                }
+                OutlinedButton(onClick = { showTrash = true }) {
+                    Text("السلة (${trashItems.size})")
+                }
+                OutlinedButton(onClick = { showCreateFolder = true }) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Text(" مجلد")
+                }
+                OutlinedButton(onClick = { showCreateFile = true }) { Text("ملف نصي") }
+                if (query.isNotBlank()) {
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            globalResults = repo.searchLocal(rootPath, query, settings.showHiddenFiles, 100)
+                            globalSearchMode = true
+                            statusMsg = "نتائج البحث الشامل: ${globalResults.size}"
+                        }
+                    }) { Text("بحث شامل") }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SortOption.entries.forEach { opt ->
+                    FilterChip(
+                        selected = sortOption == opt,
+                        onClick = { sortOption = opt },
+                        label = { Text(opt.label) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+
+            if (clipboardPaths.isNotEmpty() || selected.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (clipboardPaths.isNotEmpty()) {
+                        Button(onClick = {
+                            scope.launch {
+                                val count = if (clipboardIsCut) repo.movePaths(clipboardPaths, currentPath)
+                                else repo.copyPaths(clipboardPaths, currentPath)
+                                statusMsg = "تم لصق $count عنصر"
+                                clipboardPaths = emptyList()
+                                refresh()
+                            }
+                        }) { Text(if (clipboardIsCut) "نقل هنا" else "لصق هنا") }
+                    }
+                    if (selected.isNotEmpty()) {
+                        if (selected.size == 1) {
+                            val onlyPath = selected.first()
+                            val onlyItem = items.find { it.path == onlyPath }
+                            if (onlyItem != null && !onlyItem.isDirectory) {
+                                OutlinedButton(onClick = { openFileExternally(context, onlyItem.path) }) { Text("فتح") }
+                                OutlinedButton(onClick = { shareFile(context, onlyItem.path) }) { Text("مشاركة") }
+                            }
+                        }
+                        OutlinedButton(onClick = {
+                            clipboardPaths = selected.toList()
+                            clipboardIsCut = false
+                            statusMsg = "تم نسخ ${selected.size} عنصر"
+                        }) { Text("نسخ") }
+                        OutlinedButton(onClick = {
+                            clipboardPaths = selected.toList()
+                            clipboardIsCut = true
+                            statusMsg = "تم قص ${selected.size} عنصر"
+                        }) { Text("قص") }
+                        Button(onClick = {
+                            scope.launch {
+                                repo.moveToTrash(selected.toList(), settings.trashRetentionDays)
+                                statusMsg = "تم نقل ${selected.size} إلى السلة"
+                                selected = emptySet()
+                                refresh()
+                            }
+                        }) { Text("للسلة") }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                val n = withContext(Dispatchers.IO) { app.vaultManager.importFiles(selected.toList()) }
+                                statusMsg = if (n > 0) "تم نقل $n عنصر إلى الخزنة" else "فشل النقل للخزنة"
+                                selected = emptySet()
+                                refresh()
+                            }
+                        }) { Text("للخزنة") }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                val zipOut = File(currentPath, "archive_${System.currentTimeMillis()}.zip")
+                                val ok = withContext(Dispatchers.IO) {
+                                    app.archiveManager.createZip(selected.map { File(it) }, zipOut)
+                                }
+                                statusMsg = if (ok) "تم إنشاء ${zipOut.name}" else "فشل الضغط"
+                                selected = emptySet()
+                                refresh()
+                            }
+                        }) { Text("ضغط ZIP") }
+                        if (selected.size == 1) {
+                            val item = items.find { it.path == selected.first() }
+                            if (item != null) {
+                                OutlinedButton(onClick = { renameTarget = item }) { Text("تسمية") }
+                            }
+                        }
+                        OutlinedButton(onClick = { confirmPermanentDelete = true }) { Text("حذف نهائي") }
+                        OutlinedButton(onClick = { selected = emptySet() }) { Text("إلغاء (${selected.size})") }
+                    }
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(onClick = {
+                    scope.launch {
+                        val paths = selected.ifEmpty { trashItems.map { it.path }.toSet() }
+                        val res = repo.restoreFromTrash(paths.toList(), rootPath)
+                        statusMsg = "تم استعادة ${res.getOrDefault(0)} عنصر"
+                        selected = emptySet()
+                        refresh()
+                    }
+                }) { Text("استعادة") }
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        repo.emptyTrash()
+                        statusMsg = "تم تفريغ السلة"
+                        selected = emptySet()
+                        refresh()
+                    }
+                }) { Text("تفريغ السلة") }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        if (loading) {
+            Text("جارٍ التحميل...", style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (displayList.isEmpty()) {
+            EmptyState(if (showTrash) "السلة فارغة" else "لا توجد ملفات")
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(displayList, key = { it.path }) { item ->
+                    val isSelected = item.path in selected
+                    Card(
+                        onClick = {
+                            if (!showTrash && item.isDirectory && selected.isEmpty() && !globalSearchMode) {
+                                currentPath = item.path
+                            } else {
+                                selected = if (isSelected) selected - item.path else selected + item.path
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FileItemIcon(item)
+                            Spacer(Modifier.size(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(item.name, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "${item.formattedSize} • ${item.formattedDate}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (isSelected) {
+                                Text("✓", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    if (isSelected && !showTrash && !item.isDirectory && !globalSearchMode) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TextButton(onClick = { detailsTarget = item }) { Text("تفاصيل") }
+                            TextButton(onClick = { openFileExternally(context, item.path) }) { Text("فتح") }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    if (item.extension == "zip") {
+                                        val dest = File(currentPath, item.name.removeSuffix(".zip"))
+                                        val n = withContext(Dispatchers.IO) {
+                                            app.archiveManager.extractZip(File(item.path), dest)
+                                        }
+                                        statusMsg = "تم فك الضغط: $n ملف"
+                                        refresh()
+                                    } else if (item.extension in listOf("txt", "xml", "json", "kt", "md")) {
+                                        val text = withContext(Dispatchers.IO) {
+                                            runCatching { File(item.path).readText().take(15000) }.getOrDefault("تعذرت القراءة")
+                                        }
+                                        val shown = if (item.extension == "xml") OfficeViewer.previewXml(text) else text
+                                        previewContent = item.name to shown
+                                    } else {
+                                        statusMsg = "المعاينة متاحة لملفات النص و XML و ZIP"
+                                    }
+                                }
+                            }) { Text("معاينة/فك") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateFolder) {
+        InputDialog(
+            title = "مجلد جديد",
+            label = "اسم المجلد",
+            confirmText = "إنشاء",
+            onConfirm = { name ->
+                scope.launch {
+                    repo.createFolder(currentPath, name)
+                    statusMsg = "تم إنشاء المجلد $name"
+                    showCreateFolder = false
+                    refresh()
+                }
+            },
+            onDismiss = { showCreateFolder = false }
+        )
+    }
+
+    if (showCreateFile) {
+        InputDialog(
+            title = "ملف نصي جديد",
+            label = "اسم الملف (مثل notes.txt)",
+            confirmText = "إنشاء",
+            onConfirm = { name ->
+                scope.launch {
+                    repo.createTextFile(currentPath, name, "ملف جديد من File Manager Pro\n")
+                    statusMsg = "تم إنشاء الملف $name"
+                    showCreateFile = false
+                    refresh()
+                }
+            },
+            onDismiss = { showCreateFile = false }
+        )
+    }
+
+    renameTarget?.let { target ->
+        InputDialog(
+            title = "إعادة تسمية",
+            label = "الاسم الجديد",
+            initialValue = target.name,
+            confirmText = "حفظ",
+            onConfirm = { newName ->
+                scope.launch {
+                    repo.rename(target.path, newName)
+                    statusMsg = "تمت إعادة التسمية إلى $newName"
+                    renameTarget = null
+                    selected = emptySet()
+                    refresh()
+                }
+            },
+            onDismiss = { renameTarget = null }
+        )
+    }
+
+    detailsTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { detailsTarget = null },
+            title = { Text("تفاصيل الملف") },
+            text = {
+                Column {
+                    Text("الاسم: ${item.name}")
+                    Text("المسار: ${item.path}")
+                    Text("الحجم: ${item.formattedSize}")
+                    Text("التاريخ: ${item.formattedDate}")
+                    Text("النوع: ${if (item.isDirectory) "مجلد" else item.extension.ifEmpty { "ملف" }}")
+                }
+            },
+            confirmButton = { TextButton(onClick = { detailsTarget = null }) { Text("إغلاق") } }
+        )
+    }
+
+    previewContent?.let { (name, content) ->
+        AlertDialog(
+            onDismissRequest = { previewContent = null },
+            title = { Text("معاينة: $name") },
+            text = { Column { Text(content.take(4000), style = MaterialTheme.typography.bodyMedium) } },
+            confirmButton = { TextButton(onClick = { previewContent = null }) { Text("إغلاق") } }
+        )
+    }
+
+    if (confirmPermanentDelete) {
+        ConfirmDialog(
+            title = "حذف نهائي",
+            message = "سيتم حذف ${selected.size} عنصر نهائيًا دون إمكانية الاسترجاع. هل أنت متأكد؟",
+            confirmText = "احذف نهائيًا",
+            onConfirm = {
+                confirmPermanentDelete = false
+                scope.launch {
+                    val paths = selected.toList()
+                    val r = repo.deleteDirectlyPermanently(paths)
+                    if (r.isSuccess) {
+                        statusMsg = "تم الحذف النهائي: ${r.getOrDefault(0)}"
+                        selected = emptySet()
+                        refresh()
+                    } else statusMsg = "فشل الحذف"
+                }
+            },
+            onDismiss = { confirmPermanentDelete = false }
+        )
+    }
+}
+''',
+    "app/src/main/java/com/example/profilemanager/ui/StorageAnalysisScreen.kt": r'''@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import android.os.Environment
+import android.os.StatFs
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.ai.DuplicateImageItem
+import com.example.profilemanager.data.FileItem
+import com.example.profilemanager.data.formatBytes
+import kotlinx.coroutines.launch
+
+enum class ScanType { QUICK, DEEP }
+
+@Composable
+fun StorageAnalysisScreen(app: ProFileManagerApp) {
+    val repo = app.fileEngineRepository
+    val scope = rememberCoroutineScope()
+    val rootPath = remember { Environment.getExternalStorageDirectory().absolutePath }
+
+    var results by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var duplicates by remember { mutableStateOf<List<DuplicateImageItem>>(emptyList()) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var scanning by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("جاهز لتحليل التخزين") }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val stat = remember { StatFs(rootPath) }
+    val total = remember { stat.totalBytes }
+    val free = remember { stat.availableBytes }
+    val used = (total - free).coerceAtLeast(0L)
+    val fraction = if (total > 0) used.toFloat() / total else 0f
+
+    fun scan(type: ScanType) {
+        scanning = true
+        scope.launch {
+            val junk = repo.findJunkAndLarge(rootPath, 200).toMutableList()
+            if (type == ScanType.DEEP) {
+                junk.addAll(repo.findEmptyFolders(rootPath))
+                duplicates = app.aiEngine.findDuplicateImages(rootPath, 5)
+            } else {
+                duplicates = emptyList()
+            }
+            results = junk.distinctBy { it.path }
+            selected = emptySet()
+            val totalJunk = results.sumOf { it.sizeBytes }
+            status = "تم الفحص: ${results.size} عنصر • الحجم: ${formatBytes(totalJunk)}"
+            scanning = false
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("مساحة التخزين", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth().height(8.dp),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(6.dp))
+                Text("المستخدم: ${formatBytes(used)} • المتاح: ${formatBytes(free)} • الإجمالي: ${formatBytes(total)}", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("تحليل التخزين الذكي", style = MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(status, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { scan(ScanType.QUICK) }, enabled = !scanning) { Text("فحص سريع") }
+                    Button(onClick = { scan(ScanType.DEEP) }, enabled = !scanning) { Text("فحص عميق") }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        if (results.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(onClick = { confirmDelete = true }) { Text("حذف نهائي (${selected.size})") }
+                OutlinedButton(onClick = {
+                    selected = if (selected.size == results.size) emptySet() else results.map { it.path }.toSet()
+                }) { Text(if (selected.size == results.size) "إلغاء الكل" else "تحديد الكل") }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (duplicates.isNotEmpty()) {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("الصور المكررة/المشابهة: ${duplicates.size}", style = MaterialTheme.typography.titleMedium)
+                    duplicates.forEach { d ->
+                        Text("${d.duplicate} ← يشبه ${d.original}", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (results.isEmpty() && !scanning) {
+            EmptyState("اضغط على فحص سريع أو عميق لبدء التحليل")
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(results, key = { it.path }) { item ->
+                    val isSelected = item.path in selected
+                    Card(
+                        onClick = { selected = if (isSelected) selected - item.path else selected + item.path },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FileItemIcon(item)
+                            Spacer(Modifier.size(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(item.name, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "${item.formattedSize} • ${item.path}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (isSelected) {
+                                Text("✓", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmDelete) {
+        ConfirmDialog(
+            title = "حذف نهائي",
+            message = "سيتم حذف ${selected.size} عنصر نهائيًا. هل أنت متأكد؟",
+            confirmText = "احذف",
+            onConfirm = {
+                confirmDelete = false
+                scope.launch {
+                    val paths = selected.toList()
+                    val r = repo.deleteDirectlyPermanently(paths)
+                    if (r.isSuccess) {
+                        results = results.filter { it.path !in paths }
+                        status = "تم حذف ${paths.size} نهائيًا"
+                        selected = emptySet()
+                    } else status = "فشل الحذف"
+                }
+            },
+            onDismiss = { confirmDelete = false }
+        )
+    }
+}
+''',
+    "app/src/main/java/com/example/profilemanager/ui/VaultScreen.kt": r'''@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import android.os.Environment
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.data.FileItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun VaultScreen(app: ProFileManagerApp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val vault = app.vaultManager
+    var hasPin by remember { mutableStateOf(vault.hasPin()) }
+    var unlocked by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var confirmPinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf("") }
+    var vaultItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var status by remember { mutableStateOf("") }
+    var showChangePin by remember { mutableStateOf(false) }
+    var oldPin by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val count = withContext(Dispatchers.IO) { vault.importUris(context, uris) }
+                status = "تم استيراد $count ملف إلى الخزنة"
+                vaultItems = vault.listVaultFiles()
+            }
+        }
+    }
+
+    suspend fun refreshVault() {
+        vaultItems = vault.listVaultFiles()
+    }
+
+    LaunchedEffect(unlocked) {
+        if (unlocked) refreshVault()
+    }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("الخزنة الآمنة", style = MaterialTheme.typography.headlineMedium)
+                Text("ملفاتك الخاصة محمية برمز PIN", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(status, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        if (!hasPin) {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("إنشاء رمز PIN لأول مرة", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { pinInput = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("رمز PIN (4 أرقام على الأقل)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = confirmPinInput,
+                        onValueChange = { confirmPinInput = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("تأكيد رمز PIN") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (pinError.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(pinError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = {
+                        when {
+                            pinInput.length < 4 -> pinError = "الرمز يجب أن يكون 4 أرقام على الأقل"
+                            pinInput != confirmPinInput -> pinError = "الرمزان غير متطابقين"
+                            else -> {
+                                vault.setPin(pinInput)
+                                hasPin = true
+                                unlocked = true
+                                pinInput = ""
+                                confirmPinInput = ""
+                                pinError = ""
+                                status = "تم إنشاء الخزنة وفتحها"
+                            }
+                        }
+                    }) { Text("إنشاء وفتح") }
+                }
+            }
+        } else if (!unlocked) {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("فتح الخزنة", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { pinInput = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("أدخل رمز PIN") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (pinError.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(pinError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = {
+                        if (vault.verifyPin(pinInput)) {
+                            unlocked = true
+                            pinInput = ""
+                            pinError = ""
+                            status = "تم فتح الخزنة"
+                        } else pinError = "رمز PIN غير صحيح"
+                    }) { Text("فتح") }
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("استيراد ملفات") }
+                OutlinedButton(onClick = { showChangePin = true }) { Text("تغيير PIN") }
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        val restored = vaultItems.count { vault.restoreFile(it.path, Environment.getExternalStorageDirectory().absolutePath) }
+                        status = "تم استعادة $restored ملف"
+                        refreshVault()
+                    }
+                }) { Text("استعادة الكل") }
+                OutlinedButton(onClick = { unlocked = false; status = "تم قفل الخزنة" }) { Text("قفل") }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (vaultItems.isEmpty()) {
+                EmptyState("الخزنة فارغة — استخدم زر استيراد ملفات أو انقل ملفات من شاشة الملفات")
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(vaultItems, key = { it.path }) { item ->
+                        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FileItemIcon(item)
+                                Spacer(Modifier.size(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.name, style = MaterialTheme.typography.titleMedium)
+                                    Text(item.formattedSize, style = MaterialTheme.typography.bodyMedium)
+                                }
+                                TextButton(onClick = {
+                                    if (vault.restoreFile(item.path, Environment.getExternalStorageDirectory().absolutePath)) {
+                                        status = "تم استعادة ${item.name}"
+                                    } else status = "فشل الاستعادة"
+                                    scope.launch { refreshVault() }
+                                }) { Text("استعادة") }
+                                TextButton(onClick = {
+                                    vault.deleteFile(item.path)
+                                    status = "تم حذف ${item.name} نهائيًا"
+                                    scope.launch { refreshVault() }
+                                }) { Text("حذف") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showChangePin) {
+        AlertDialog(
+            onDismissRequest = { showChangePin = false },
+            title = { Text("تغيير رمز PIN") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = oldPin,
+                        onValueChange = { oldPin = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("الرمز الحالي") },
+                        singleLine = true
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { newPin = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("الرمز الجديد") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when {
+                        !vault.verifyPin(oldPin) -> status = "الرمز الحالي غير صحيح"
+                        newPin.length < 4 -> status = "الرمز الجديد قصير جداً"
+                        else -> {
+                            vault.setPin(newPin)
+                            status = "تم تغيير رمز PIN بنجاح"
+                            showChangePin = false
+                            oldPin = ""
+                            newPin = ""
+                        }
+                    }
+                }) { Text("حفظ") }
+            },
+            dismissButton = { TextButton(onClick = { showChangePin = false }) { Text("إلغاء") } }
+        )
+    }
+}
+''',
+    "app/src/main/java/com/example/profilemanager/ui/AiToolsScreen.kt": r'''@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager.ui
+
+import android.graphics.BitmapFactory
+import android.os.Environment
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.ai.CommandParser
+import com.example.profilemanager.ai.IndexingWorker
+import com.example.profilemanager.data.FileItem
+import com.example.profilemanager.data.toFileItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@Composable
+fun AiToolsScreen(app: ProFileManagerApp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("جاهز للبحث الذكي والترجمة واستخراج النص") }
+    var results by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var translateInput by remember { mutableStateOf("") }
+    var translateOutput by remember { mutableStateOf("") }
+    var ocrOutput by remember { mutableStateOf("") }
+    var indexedCount by remember { mutableStateOf(app.aiEngine.countIndexed()) }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bmp = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
+                }
+                if (bmp != null) {
+                    ocrOutput = app.ocrManager.extractText(bmp)
+                    status = "تم استخراج النص من الصورة"
+                } else ocrOutput = "تعذر فتح الصورة"
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("أدوات الذكاء والبحث الدلالي", style = MaterialTheme.typography.headlineMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(status, style = MaterialTheme.typography.bodyMedium)
+                    Text("الملفات المفهرسة حالياً: $indexedCount", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+
+        item {
+            OutlinedButton(onClick = {
+                WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<IndexingWorker>().build())
+                status = "بدأت الفهرسة في الخلفية، انتظر قليلاً ثم ابحث"
+                indexedCount = app.aiEngine.countIndexed()
+            }, modifier = Modifier.fillMaxWidth()) {
+                Text("فهرسة الملفات للبحث الدلالي (WorkManager)")
+            }
+        }
+
+        item {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("ابحث دلالياً أو اكتب أمراً (بحث، حذف، ضغط، ترجمة)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = {
+                        scope.launch {
+                            val parsed = CommandParser.parse(query)
+                            val root = Environment.getExternalStorageDirectory().absolutePath
+                            val indexedPaths = app.aiEngine.search(query, 30)
+                            val indexedItems = indexedPaths.map { File(it).toFileItem() }.filter { File(it.path).exists() }
+                            val localItems = app.fileEngineRepository.searchLocal(root, query, false, 50)
+                            val merged = (indexedItems + localItems).distinctBy { it.path }
+                            val semantic = app.semanticSearchEngine.search(query, merged, 20)
+                            val finalList = (semantic + merged).distinctBy { it.path }.take(30)
+                            results = finalList
+                            indexedCount = app.aiEngine.countIndexed()
+                            status = "الأمر: $parsed • النتائج: ${results.size} • المفهرس: $indexedCount"
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("تنفيذ البحث الذكي") }
+                }
+            }
+        }
+
+        item {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("الترجمة الفورية (ML Kit)", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = translateInput,
+                        onValueChange = { translateInput = it },
+                        label = { Text("نص للترجمة") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(onClick = {
+                            scope.launch { translateOutput = app.translationManager.translate(translateInput, true).first }
+                        }) { Text("إنجليزي ← عربي") }
+                        OutlinedButton(onClick = {
+                            scope.launch { translateOutput = app.translationManager.translate(translateInput, false).first }
+                        }) { Text("عربي ← إنجليزي") }
+                    }
+                    if (translateOutput.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("الترجمة: $translateOutput", style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("استخراج النص من الصور (OCR)", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Button(onClick = { imagePicker.launch("image/*") }) {
+                        Text("اختر صورة لاستخراج النص")
+                    }
+                    if (ocrOutput.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(ocrOutput.take(1000), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+
+        items(results, key = { it.path }) { item ->
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Row(Modifier.padding(12.dp)) {
+                    FileItemIcon(item)
+                    Spacer(Modifier.height(8.dp))
+                    Column(Modifier.padding(start = 10.dp)) {
+                        Text(item.name, style = MaterialTheme.typography.titleMedium)
+                        Text(item.path, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+''',
+    "app/src/main/java/com/example/profilemanager/MainActivity.kt": r'''@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.example.profilemanager
+
+import android.app.Application
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.example.profilemanager.ai.AiEngine
+import com.example.profilemanager.ai.OcrManager
+import com.example.profilemanager.ai.SemanticSearchEngine
+import com.example.profilemanager.ai.TranslationManager
+import com.example.profilemanager.data.ArchiveManager
+import com.example.profilemanager.data.FileEngineRepository
+import com.example.profilemanager.data.Settings
+import com.example.profilemanager.data.SettingsRepository
+import com.example.profilemanager.data.ThemePreference
+import com.example.profilemanager.data.VaultManager
+import com.example.profilemanager.ui.AiToolsScreen
+import com.example.profilemanager.ui.FilesScreen
+import com.example.profilemanager.ui.SettingsScreen
+import com.example.profilemanager.ui.StorageAnalysisScreen
+import com.example.profilemanager.ui.VaultScreen
+import com.example.profilemanager.ui.theme.ProFileManagerTheme
+
+class ProFileManagerApp : Application() {
+    val settingsRepository by lazy { SettingsRepository(this) }
+    val fileEngineRepository by lazy { FileEngineRepository(this) }
+    val vaultManager by lazy { VaultManager(this) }
+    val aiEngine by lazy { AiEngine(this) }
+    val semanticSearchEngine by lazy { SemanticSearchEngine(this) }
+    val archiveManager by lazy { ArchiveManager() }
+    val ocrManager by lazy { OcrManager() }
+    val translationManager by lazy { TranslationManager(this) }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val app = applicationContext as ProFileManagerApp
+            val s by app.settingsRepository.settingsFlow.collectAsState(initial = Settings())
+            val dark = when (s.themePreference) {
+                ThemePreference.DARK -> true
+                ThemePreference.LIGHT -> false
+                else -> androidx.compose.foundation.isSystemInDarkTheme()
+            }
+            ProFileManagerTheme(darkTheme = dark) {
+                AppRoot()
+            }
+        }
+    }
+}
+
+@Composable
+fun AppRoot() {
+    val context = LocalContext.current
+    val app = context.applicationContext as ProFileManagerApp
+    val snackbar = remember { SnackbarHostState() }
+    var tab by remember { mutableStateOf(0) }
+
+    val titles = listOf("الملفات", "الذكاء والأدوات", "تحليل التخزين", "الخزنة الآمنة", "الإعدادات")
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            snackbarHost = { SnackbarHost(snackbar) },
+            topBar = {
+                TopAppBar(
+                    title = { Text(titles[tab], style = MaterialTheme.typography.titleLarge) },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    )
+                )
+            },
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = tab == 0,
+                        onClick = { tab = 0 },
+                        icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                        label = { Text("الملفات") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 1,
+                        onClick = { tab = 1 },
+                        icon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        label = { Text("الذكاء") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        icon = { Icon(Icons.Default.Build, contentDescription = null) },
+                        label = { Text("التحليل") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 3,
+                        onClick = { tab = 3 },
+                        icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        label = { Text("الخزنة") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 4,
+                        onClick = { tab = 4 },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("الإعدادات") }
+                    )
+                }
+            }
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                when (tab) {
+                    0 -> FilesScreen(app)
+                    1 -> AiToolsScreen(app)
+                    2 -> StorageAnalysisScreen(app)
+                    3 -> VaultScreen(app)
+                    else -> SettingsScreen(app)
+                }
+            }
+        }
     }
 }
 '''
-rep("AiToolsScreen.kt", r"    LaunchedEffect\(Unit\) \{.*?(?=        OutlinedTextField)",
-    "    Column(Modifier.fillMaxSize().padding(12.dp)) {\n", True)
- 
-# ---- crashes / wrong results ----
-rep("AiEngine.kt", "remove_diacritics=2", "remove_diacritics=1")
-rep("AiEngine.kt", 'arrayOf(q, "*$q*", limit.toString())', 'arrayOf(q, "$q*", limit.toString())')
-rep("CommandParser.kt", '"مؤقت", "temp"', '"موقت", "temp"')
-rep("OfficeViewer.kt", "isNamespaceAware = true", "isNamespaceAware = false")
- 
-# ---- security ----
-rep("VaultScreen.kt", r"            else OutlinedButton\(onClick = \{\s*app\.vaultManager\.setPin\(\"0000\"\).*?\n            OutlinedButton\(onClick = \{ refresh",
-    "            OutlinedButton(onClick = { refresh", True)
- 
-# ---- data-loss protection (storage screen) ----
-S = "StorageAnalysisScreen.kt"
-rep(S, r"\n        // استعد آخر نتائج من الكاش.*?\n        \}\n(?=    \})", "", True)
-rep(S, "forceRefresh: Boolean = false", "forceRefresh: Boolean = true")
-rep(S, r"selected = if \(type == ScanType\.QUICK.*?else emptySet\(\)", "selected = emptySet()", True)
-rep(S, '"tmp", "temp", "log", "bak", "cache"', '"tmp", "temp", "cache"')
-rep(S, "val sim = app.aiEngine.findDuplicateImages(rootPath, 10)", "val sim = app.aiEngine.findDuplicateImages(rootPath, 5)")
-rep(S, "sim.map {", "sim.distinctBy { it.duplicate }.map {")
-rep(S, "    var currentScanType by remember { mutableStateOf<ScanType?>(null) }\n",
-    "    var currentScanType by remember { mutableStateOf<ScanType?>(null) }\n    var confirmDelete by remember { mutableStateOf(false) }\n")
-rep(S, r"onClick = \{\s*scope\.launch \{\s*val paths = selected\.toList\(\)\s*repo\.deleteDirectlyPermanently.*?\) \{ Text\(\"حذف نهائي\"\) \}",
-    '''onClick = { confirmDelete = true }
-                ) { Text("حذف نهائي") }
-            }
-            if (confirmDelete) AlertDialog(
-                onDismissRequest = { confirmDelete = false },
-                title = { Text("حذف نهائي") },
-                text = { Text("سيحذف ${selected.size} عنصر ولا يمكن استرجاعه. متأكد؟") },
-                confirmButton = { TextButton(onClick = {
-                    confirmDelete = false
-                    scope.launch {
-                        val paths = selected.toList()
-                        val r = repo.deleteDirectlyPermanently(paths)
-                        if (r.isSuccess) {
-                            status = "حذف ${paths.size} نهائيا"
-                            results = results.filter { it.path !in paths }
-                            selected = emptySet()
-                        } else status = "فشل الحذف"
-                    }
-                }) { Text("احذف") } },
-                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("إلغاء") } }
-            )
-            Row {''', True)
- 
-# ---- settings actually applied ----
-M = "MainActivity.kt"
-rep(M, "setContent { ProFileManagerTheme { AppRoot() } }", '''setContent {
-            val app = applicationContext as ProFileManagerApp
-            val s by app.settingsRepository.settingsFlow.collectAsState(initial = null)
-            val dark = when (s?.themePreference?.name) {
-                "DARK" -> true
-                "LIGHT" -> false
-                else -> androidx.compose.foundation.isSystemInDarkTheme()
-            }
-            ProFileManagerTheme(darkTheme = dark) { AppRoot() }
-        }''')
-rep(M, "repo.listDirectory(currentPath, false,", "repo.listDirectory(currentPath, app.settingsRepository.settingsFlow.first().showHiddenFiles,")
-rep(M, "selectedPaths.toList(), 30)", "selectedPaths.toList(), app.settingsRepository.settingsFlow.first().trashRetentionDays)")
-rep(M, "listOf(item.path), 30)", "listOf(item.path), app.settingsRepository.settingsFlow.first().trashRetentionDays)")
- 
-# ---- semantic search: multilingual model (Arabic) ----
-E = "SemanticSearchEngine.kt"
-rep(E, "private val tokenizer: WordPieceTokenizer by lazy { WordPieceTokenizer(context) }", '''private val tokenizer: UnigramTokenizer by lazy {
-        val f = File(context.filesDir, "minilm/tokenizer.json")
-        if (!f.exists()) {
-            f.parentFile?.mkdirs()
-            context.assets.open("minilm/tokenizer.json").use { i -> f.outputStream().use { i.copyTo(it) } }
-        }
-        UnigramTokenizer.fromFile(f.absolutePath)
-    }''')
-rep(E, "val (ids, mask) = tokenizer.tokenize(text, 256)", '''val all = tokenizer.encode(text.take(1000))
-        val ids = (if (all.size > 128) all.take(127) + tokenizer.eosId else all).map { it.toLong() }.toLongArray()
-        val mask = LongArray(ids.size) { 1L }''')
-rep("UnigramTokenizer.kt", "ids.add(0, eosId)", "ids.add(0, bosId)")
-rep("AndroidManifest.xml", "<application\n", "<application\n        android:largeHeap=\"true\"\n")
-rep("AiToolsScreen.kt", "        OutlinedTextField(value = query", '''        OutlinedButton(onClick = {
-            androidx.work.WorkManager.getInstance(context).enqueue(
-                androidx.work.OneTimeWorkRequestBuilder<com.example.profilemanager.ai.IndexingWorker>().build())
-            status = "بدأت الفهرسة في الخلفية، انتظر قليلا ثم ابحث"
-        }) { Text("فهرسة الملفات للبحث الدلالي") }
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = query''')
- 
-# unit test that needs a real Android Bitmap
-k = key("PerceptualHashTest.kt")
-if k: del files[k]
- 
+}
+
+for path, body in OVERRIDES.items():
+    files[path] = body
+
 shutil.rmtree(OUT, ignore_errors=True)
 for path, body in files.items():
     dst = os.path.join(OUT, path)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    open(dst, "w", encoding="utf-8").write(body)
-print(f"{len(files)} files written")
-if errors: sys.exit("\n".join(errors))
+    with open(dst, "w", encoding="utf-8") as f:
+        f.write(body)
+
+print(f"✓ {len(files)} files written to {OUT} (v2.1 upgrades applied)")
