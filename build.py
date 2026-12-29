@@ -44,8 +44,8 @@ OVERRIDES = {
 
     <application
         android:name=".ProFileManagerApp"
-        android:allowBackup="true"
-        android:label="File Manager Pro"
+        android:allowBackup="false"
+        android:label="File Manager Pro"\n        android:usesCleartextTraffic="false"
         android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
         android:theme="@style/Theme.FileManagerPro">
@@ -78,103 +78,240 @@ OVERRIDES = {
 </paths>
 ''',
     "app/src/main/java/com/example/profilemanager/data/VaultManager.kt": r'''package com.example.profilemanager.data
+package com.example.profilemanager.data
 
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.CipherOutputStream
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
+/**
+ * Private file vault. New imports are encrypted with AES-256-GCM.
+ * The encryption key is derived from the user's PIN and a random salt.
+ */
 class VaultManager(private val context: Context) {
     private val prefs = context.getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
     private val vaultDir = File(context.filesDir, "vault").apply { mkdirs() }
+    @Volatile private var activeKey: SecretKeySpec? = null
 
-    private fun hash(pin: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        return digest.digest(pin.toByteArray()).joinToString("") { "%02x".format(it) }
+    private val random = SecureRandom()
+    private val magic = byteArrayOf(0x46, 0x4D, 0x56, 0x31) // FMV1
+    private val saltKey = "pin_salt"
+    private val hashKey = "pin_hash"
+
+    private fun derive(pin: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 250_000, 256)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1")
+                .generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
     }
 
-    fun hasPin(): Boolean = !prefs.getString("pin_hash", null).isNullOrEmpty()
+    private fun encoded(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
 
+    fun hasPin(): Boolean = !prefs.getString(hashKey, null).isNullOrEmpty()
+
+    @Synchronized
     fun setPin(pin: String) {
-        prefs.edit().putString("pin_hash", hash(pin)).apply()
+        require(pin.length >= 4) { "PIN must contain at least four digits" }
+        val salt = ByteArray(16).also(random::nextBytes)
+        val keyBytes = derive(pin, salt)
+        prefs.edit()
+            .putString(saltKey, encoded(salt))
+            .putString(hashKey, encoded(keyBytes))
+            .apply()
+        activeKey = SecretKeySpec(keyBytes, "AES")
     }
 
-    fun verifyPin(pin: String): Boolean = hash(pin) == prefs.getString("pin_hash", null)
+    fun verifyPin(pin: String): Boolean {
+        val saltText = prefs.getString(saltKey, null) ?: return false
+        val expectedText = prefs.getString(hashKey, null) ?: return false
+        return runCatching {
+            val candidate = derive(pin, Base64.decode(saltText, Base64.NO_WRAP))
+            MessageDigest.isEqual(candidate, Base64.decode(expectedText, Base64.NO_WRAP))
+        }.getOrDefault(false)
+    }
+
+    @Synchronized
+    fun unlock(pin: String): Boolean {
+        val saltText = prefs.getString(saltKey, null) ?: return false
+        val expectedText = prefs.getString(hashKey, null) ?: return false
+        val keyBytes = runCatching {
+            derive(pin, Base64.decode(saltText, Base64.NO_WRAP))
+        }.getOrNull() ?: return false
+        if (!MessageDigest.isEqual(keyBytes, runCatching {
+                Base64.decode(expectedText, Base64.NO_WRAP)
+            }.getOrDefault(ByteArray(0)))) return false
+        activeKey = SecretKeySpec(keyBytes, "AES")
+        migrateLegacyFiles()
+        return true
+    }
+
+    @Synchronized
+    fun lock() {
+        activeKey = null
+    }
 
     fun listVaultFiles(): List<FileItem> =
         vaultDir.listFiles()?.map { it.toFileItem() }?.sortedByDescending { it.lastModified } ?: emptyList()
 
-    fun importFiles(paths: List<String>): Int {
-        var count = 0
-        for (p in paths) {
-            val src = File(p)
-            if (src.exists()) {
-                var dst = File(vaultDir, src.name)
-                var i = 1
-                while (dst.exists()) {
-                    dst = File(vaultDir, "${src.nameWithoutExtension}_$i.${src.extension}")
-                    i++
-                }
-                if (src.isDirectory) {
-                    src.copyRecursively(dst, overwrite = true)
-                    src.deleteRecursively()
+    private fun isEncrypted(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() < 16) return@runCatching false
+        FileInputStream(file).use { input ->
+            val header = ByteArray(4)
+            input.read(header) == 4 && header.contentEquals(magic)
+        }
+    }.getOrDefault(false)
+
+    private fun writeEncrypted(inputFile: File, outputFile: File, key: SecretKeySpec) {
+        val iv = ByteArray(12).also(random::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        DataOutputStream(BufferedOutputStream(FileOutputStream(outputFile))).use { header ->
+            header.write(magic)
+            header.write(iv)
+            header.flush()
+        }
+        CipherOutputStream(BufferedOutputStream(FileOutputStream(outputFile, true)), cipher).use { encrypted ->
+            FileInputStream(inputFile).use { source -> source.copyTo(encrypted) }
+        }
+    }
+
+    private fun writeEncrypted(input: java.io.InputStream, outputFile: File, key: SecretKeySpec) {
+        val iv = ByteArray(12).also(random::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        DataOutputStream(BufferedOutputStream(FileOutputStream(outputFile))).use { header ->
+            header.write(magic)
+            header.write(iv)
+            header.flush()
+        }
+        CipherOutputStream(BufferedOutputStream(FileOutputStream(outputFile, true)), cipher).use { encrypted ->
+            input.copyTo(encrypted)
+        }
+    }
+
+    private fun decryptToFile(source: File, destination: File, key: SecretKeySpec): Boolean {
+        return runCatching {
+            DataInputStream(BufferedInputStream(FileInputStream(source))).use { input ->
+                val header = ByteArray(4)
+                input.readFully(header)
+                if (!header.contentEquals(magic)) {
+                    FileInputStream(source).use { plain -> FileOutputStream(destination).use { plain.copyTo(it) } }
                 } else {
-                    src.copyTo(dst, overwrite = true)
-                    src.delete()
+                    val iv = ByteArray(12)
+                    input.readFully(iv)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                    CipherInputStream(input, cipher).use { decrypted ->
+                        FileOutputStream(destination).use { output -> decrypted.copyTo(output) }
+                    }
                 }
-                count++
             }
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Encrypt files created by earlier versions the first time the vault is unlocked. */
+    private fun migrateLegacyFiles() {
+        val key = activeKey ?: return
+        vaultDir.listFiles()?.filter { it.isFile && !isEncrypted(it) }?.forEach { file ->
+            val temp = File(vaultDir, file.name + ".migrating")
+            val migrated = runCatching {
+                writeEncrypted(file, temp, key)
+                if (temp.length() > 16 && file.delete()) temp.renameTo(file)
+                else { temp.delete(); false }
+            }.getOrDefault(false)
+            if (!migrated) temp.delete()
+        }
+    }
+
+    fun importFiles(paths: List<String>): Int {
+        val key = activeKey ?: return 0
+        var count = 0
+        for (path in paths) {
+            val source = File(path)
+            if (!source.isFile || !source.exists()) continue
+            var destination = File(vaultDir, source.name)
+            var index = 1
+            while (destination.exists()) {
+                destination = File(vaultDir, "${source.nameWithoutExtension}_${index}.${source.extension}")
+                index++
+            }
+            val temp = File(vaultDir, destination.name + ".tmp")
+            val success = runCatching {
+                writeEncrypted(source, temp, key) && false
+            }.getOrDefault(false)
+            // writeEncrypted returns Unit; keep the copy transactional and delete the source only after rename.
+            val written = runCatching {
+                if (!temp.exists() || temp.length() <= 16) writeEncrypted(source, temp, key)
+                temp.length() > 16 && temp.renameTo(destination)
+            }.getOrDefault(false)
+            if (written && source.delete()) count++ else temp.delete()
         }
         return count
     }
 
     fun importUris(context: Context, uris: List<Uri>): Int {
+        val key = activeKey ?: return 0
         var count = 0
         for (uri in uris) {
             runCatching {
                 var name = "file_${System.currentTimeMillis()}"
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) {
-                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) name = c.getString(idx) ?: name
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (index >= 0) name = cursor.getString(index) ?: name
                     }
                 }
-                var dst = File(vaultDir, name)
-                var i = 1
-                while (dst.exists()) {
-                    dst = File(vaultDir, "${dst.nameWithoutExtension}_$i.${dst.extension}")
-                    i++
+                var destination = File(vaultDir, name)
+                var suffix = 1
+                while (destination.exists()) {
+                    destination = File(vaultDir, "${File(name).nameWithoutExtension}_${suffix}.${File(name).extension}")
+                    suffix++
                 }
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    dst.outputStream().use { output -> input.copyTo(output) }
-                }
-                count++
+                val temp = File(vaultDir, destination.name + ".tmp")
+                val input = context.contentResolver.openInputStream(uri) ?: return@runCatching
+                input.use { writeEncrypted(it, temp, key) }
+                if (temp.length() > 16 && temp.renameTo(destination)) count++ else temp.delete()
             }
         }
         return count
     }
 
     fun restoreFile(vaultPath: String, destDir: String): Boolean {
-        val src = File(vaultPath)
-        if (!src.exists()) return false
-        val dstDir = File(destDir).apply { mkdirs() }
-        var dst = File(dstDir, src.name)
-        var i = 1
-        while (dst.exists()) {
-            dst = File(dstDir, "${src.nameWithoutExtension}_$i.${src.extension}")
-            i++
+        val key = activeKey ?: return false
+        val source = File(vaultPath)
+        if (!source.exists() || !source.isFile) return false
+        val directory = File(destDir).apply { mkdirs() }
+        var destination = File(directory, source.name)
+        var suffix = 1
+        while (destination.exists()) {
+            destination = File(directory, "${source.nameWithoutExtension}_${suffix}.${source.extension}")
+            suffix++
         }
-        return runCatching {
-            if (src.isDirectory) {
-                src.copyRecursively(dst, overwrite = true)
-                src.deleteRecursively()
-            } else {
-                src.copyTo(dst, overwrite = true)
-                src.delete()
-            }
-            true
-        }.getOrDefault(false)
+        val success = decryptToFile(source, destination, key)
+        if (success) source.delete()
+        else destination.delete()
+        return success
     }
 
     fun deleteFile(vaultPath: String): Boolean = File(vaultPath).deleteRecursively()
@@ -1003,6 +1140,7 @@ package com.example.profilemanager.ui
 
 import android.os.Environment
 import android.os.StatFs
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -1011,8 +1149,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -1196,6 +1336,7 @@ package com.example.profilemanager.ui
 import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -1207,6 +1348,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -1338,7 +1480,7 @@ fun VaultScreen(app: ProFileManagerApp) {
                     }
                     Spacer(Modifier.height(10.dp))
                     Button(onClick = {
-                        if (vault.verifyPin(pinInput)) {
+                        if (vault.unlock(pinInput)) {
                             unlocked = true
                             pinInput = ""
                             pinError = ""
@@ -1361,7 +1503,7 @@ fun VaultScreen(app: ProFileManagerApp) {
                         refreshVault()
                     }
                 }) { Text("استعادة الكل") }
-                OutlinedButton(onClick = { unlocked = false; status = "تم قفل الخزنة" }) { Text("قفل") }
+                OutlinedButton(onClick = { vault.lock(); unlocked = false; status = "تم قفل الخزنة" }) { Text("قفل") }
             }
             Spacer(Modifier.height(8.dp))
             if (vaultItems.isEmpty()) {
