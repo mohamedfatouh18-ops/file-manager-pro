@@ -1771,7 +1771,7 @@ fun StorageAnalysisScreen(app: ProFileManagerApp) {
                 Column(Modifier.padding(12.dp)) {
                     Text("الصور المتطابقة: ${duplicates.size}", style = MaterialTheme.typography.titleMedium)
                     duplicates.forEach { d ->
-                        Text("${d.duplicate} ← يشبه ${d.original}", style = MaterialTheme.typography.bodyMedium)
+                        Text("${d.duplicate} ← نسخة مطابقة لـ ${d.original}", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
