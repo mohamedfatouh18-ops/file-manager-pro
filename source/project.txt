@@ -84,8 +84,8 @@ android {
         applicationId = "com.example.profilemanager"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "2.1.0"
     }
 
     buildTypes {
@@ -122,6 +122,7 @@ dependencies {
     implementation(libs.androidx.work.runtime)
     implementation(libs.mlkit.translate)
     implementation(libs.mlkit.text.latin)
+    testImplementation("junit:junit:4.13.2")
 }
 ```
 
@@ -441,72 +442,106 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class ArchiveManager {
-    fun createZip(files: List<File>, outZip: File): Boolean {
-        return runCatching {
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip))).use { zos ->
-                for (file in files) {
-                    if (file.isDirectory) {
-                        zipDir(file, file.name, zos)
-                    } else {
-                        zipFile(file, file.name, zos)
-                    }
+    companion object {
+        private const val MAX_ENTRIES = 10_000
+        private const val MAX_UNCOMPRESSED_BYTES = 1024L * 1024L * 1024L
+    }
+
+    fun createZip(files: List<File>, outZip: File): Boolean = runCatching {
+        val outputCanonical = outZip.canonicalFile
+        outZip.parentFile?.mkdirs()
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip))).use { zos ->
+            val added = mutableSetOf<String>()
+            for (file in files) {
+                if (!file.exists() || file.canonicalFile == outputCanonical) continue
+                if (file.isDirectory) {
+                    zipDir(file, file.name, zos, outputCanonical, added)
+                } else {
+                    zipFile(file, file.name, zos, outputCanonical, added)
                 }
             }
-            true
-        }.getOrDefault(false)
-    }
+        }
+        true
+    }.getOrDefault(false)
 
-    private fun zipDir(dir: File, basePath: String, zos: ZipOutputStream) {
+    private fun zipDir(
+        dir: File,
+        basePath: String,
+        zos: ZipOutputStream,
+        outputCanonical: File,
+        added: MutableSet<String>
+    ) {
         val children = dir.listFiles() ?: return
-        if (children.isEmpty()) {
-            zos.putNextEntry(ZipEntry("$basePath/"))
-            zos.closeEntry()
+        if (children.none { it.canonicalFile != outputCanonical }) {
+            val entryName = "$basePath/"
+            if (added.add(entryName)) {
+                zos.putNextEntry(ZipEntry(entryName))
+                zos.closeEntry()
+            }
         }
         for (child in children) {
+            if (child.canonicalFile == outputCanonical) continue
             val path = "$basePath/${child.name}"
-            if (child.isDirectory) zipDir(child, path, zos)
-            else zipFile(child, path, zos)
+            if (child.isDirectory) zipDir(child, path, zos, outputCanonical, added)
+            else zipFile(child, path, zos, outputCanonical, added)
         }
     }
 
-    private fun zipFile(file: File, entryName: String, zos: ZipOutputStream) {
+    private fun zipFile(file: File, entryName: String, zos: ZipOutputStream, outputCanonical: File, added: MutableSet<String>) {
+        if (file.canonicalFile == outputCanonical || !added.add(entryName)) return
         zos.putNextEntry(ZipEntry(entryName))
-        FileInputStream(file).use { fis ->
-            fis.copyTo(zos)
-        }
+        FileInputStream(file).use { it.copyTo(zos) }
         zos.closeEntry()
     }
 
     fun extractZip(zipFile: File, destDir: File): Int {
         var count = 0
+        var totalBytes = 0L
         return runCatching {
             destDir.mkdirs()
-            val canonicalDest = destDir.canonicalPath
+            val canonicalRoot = destDir.canonicalFile
+            val rootPrefix = canonicalRoot.path + File.separator
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
                 var entry = zis.nextEntry
+                var entries = 0
                 while (entry != null) {
-                    val outFile = File(destDir, entry.name)
-                    if (outFile.canonicalPath.startsWith(canonicalDest)) {
-                        if (entry.isDirectory) {
-                            outFile.mkdirs()
-                        } else {
-                            outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                            count++
+                    entries++
+                    if (entries > MAX_ENTRIES) throw IOException("Archive contains too many entries")
+                    val outFile = File(canonicalRoot, entry.name).canonicalFile
+                    if (outFile != canonicalRoot && !outFile.path.startsWith(rootPrefix)) {
+                        throw SecurityException("Unsafe ZIP entry path")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { output ->
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read < 0) break
+                                totalBytes += read
+                                if (totalBytes > MAX_UNCOMPRESSED_BYTES) {
+                                    throw IOException("Archive exceeds the extraction size limit")
+                                }
+                                output.write(buffer, 0, read)
+                            }
                         }
+                        count++
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
                 }
             }
             count
-        }.getOrDefault(count)
+        }.getOrDefault(0)
     }
 
     fun listZipEntries(zipFile: File): List<String> {
@@ -515,8 +550,8 @@ class ArchiveManager {
             ZipFile(zipFile).use { zf ->
                 val entries = zf.entries()
                 while (entries.hasMoreElements()) {
-                    val e: ZipEntry = entries.nextElement()
-                    out.add("${e.name} (${formatBytes(e.size)})")
+                    val entry = entries.nextElement()
+                    out.add("${entry.name} (${formatBytes(entry.size)})")
                 }
             }
         }
@@ -535,6 +570,18 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class FileEngineRepository(private val context: Context) {
+    private fun isSafeName(name: String): Boolean {
+        val value = name.trim()
+        return value.isNotEmpty() && value != "." && value != ".." &&
+            '/' !in value && '\\' !in value && '\u0000' !in value
+    }
+
+    private fun isSameOrInside(parent: File, child: File): Boolean {
+        val parentPath = parent.canonicalFile.path
+        val childPath = child.canonicalFile.path
+        return childPath == parentPath || childPath.startsWith(parentPath + File.separator)
+    }
+
     private val trashDir = File(context.filesDir, "trash").apply { mkdirs() }
 
     suspend fun listDirectory(
@@ -640,13 +687,19 @@ class FileEngineRepository(private val context: Context) {
     }
 
     suspend fun createFolder(parentPath: String, name: String): Boolean =
-        withContext(Dispatchers.IO) { File(parentPath, name).mkdirs() }
+        withContext(Dispatchers.IO) {
+            if (!isSafeName(name)) return@withContext false
+            File(parentPath, name.trim()).mkdirs()
+        }
 
     suspend fun createTextFile(parentPath: String, name: String, content: String): Boolean =
         withContext(Dispatchers.IO) {
             runCatching {
-                val f = File(parentPath, if (name.endsWith(".txt")) name else "$name.txt")
-                f.writeText(content)
+                val safeName = name.trim().let { if (it.endsWith(".txt", ignoreCase = true)) it else "$it.txt" }
+                if (!isSafeName(safeName)) return@withContext false
+                val file = File(parentPath, safeName)
+                if (!file.createNewFile()) return@withContext false
+                file.writeText(content)
                 true
             }.getOrDefault(false)
         }
@@ -654,7 +707,9 @@ class FileEngineRepository(private val context: Context) {
     suspend fun rename(path: String, newName: String): Boolean = withContext(Dispatchers.IO) {
         val src = File(path)
         if (!src.exists()) return@withContext false
-        val dst = File(src.parentFile, newName)
+        if (!isSafeName(newName)) return@withContext false
+        val dst = File(src.parentFile, newName.trim())
+        if (dst.exists() && dst.canonicalFile != src.canonicalFile) return@withContext false
         src.renameTo(dst)
     }
 
@@ -663,7 +718,8 @@ class FileEngineRepository(private val context: Context) {
         val dest = File(destDir).apply { mkdirs() }
         for (p in paths) {
             val src = File(p)
-            if (src.exists()) {
+            if (src.exists() && src.canonicalFile != dest.canonicalFile &&
+                !(src.isDirectory && isSameOrInside(src, dest))) {
                 var dst = File(dest, src.name)
                 var i = 1
                 while (dst.exists()) {
@@ -685,7 +741,8 @@ class FileEngineRepository(private val context: Context) {
         val dest = File(destDir).apply { mkdirs() }
         for (p in paths) {
             val src = File(p)
-            if (src.exists() && src.parentFile?.absolutePath != dest.absolutePath) {
+            if (src.exists() && src.parentFile?.canonicalPath != dest.canonicalPath &&
+                !(src.isDirectory && isSameOrInside(src, dest))) {
                 var dst = File(dest, src.name)
                 var i = 1
                 while (dst.exists()) {
@@ -737,11 +794,12 @@ class FileEngineRepository(private val context: Context) {
 ### app/src/main/java/com/example/profilemanager/ai/AiEngine.kt
 ```kotlin
 package com.example.profilemanager.ai
-
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 
 data class DuplicateImageItem(
     val duplicate: String,
@@ -749,59 +807,101 @@ data class DuplicateImageItem(
     val similarity: Float
 )
 
+/**
+ * On-device file index and exact duplicate detector.
+ * Uses standard SQLite tables for compatibility with older Android SQLite builds.
+ */
 class AiEngine(private val context: Context) {
     private val db: SQLiteDatabase by lazy {
-        val f = File(context.filesDir, "ai_index.db")
-        SQLiteDatabase.openOrCreateDatabase(f, null).apply {
+        val databaseFile = File(context.filesDir, "ai_index.db")
+        SQLiteDatabase.openOrCreateDatabase(databaseFile, null).apply {
             execSQL(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS files_fts " +
-                    "USING fts5(path, name, tokenize='unicode61 remove_diacritics=1')"
+                "CREATE TABLE IF NOT EXISTS files_index (" +
+                    "path TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)"
             )
+            execSQL("CREATE INDEX IF NOT EXISTS idx_files_index_name ON files_index(name)")
         }
     }
 
     fun indexFile(path: String, name: String) {
-        val cv = ContentValues()
-        cv.put("path", path)
-        cv.put("name", name)
-        db.insert("files_fts", null, cv)
+        val values = ContentValues().apply {
+            put("path", path)
+            put("name", name)
+        }
+        db.insertWithOnConflict("files_index", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     fun clearIndex() {
-        db.delete("files_fts", null, null)
+        db.delete("files_index", null, null)
     }
+
+    fun countIndexed(): Int = runCatching {
+        db.rawQuery("SELECT COUNT(*) FROM files_index", null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
+    }.getOrDefault(0)
 
     fun search(query: String, limit: Int = 30): List<String> {
-        val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        val args = arrayOf(q, "$q*", limit.toString())
-        val out = mutableListOf<String>()
-        db.rawQuery(
-            "SELECT path FROM files_fts WHERE files_fts MATCH ? OR name LIKE ? LIMIT ?",
-            args
-        ).use { c ->
-            while (c.moveToNext()) out.add(c.getString(0))
+        val normalized = query.trim().lowercase()
+        if (normalized.isEmpty()) return emptyList()
+        val pattern = "%$normalized%"
+        val prefix = "$normalized%"
+        val result = mutableListOf<String>()
+        runCatching {
+            db.rawQuery(
+                "SELECT path FROM files_index " +
+                    "WHERE lower(name) LIKE ? OR lower(path) LIKE ? " +
+                    "ORDER BY CASE WHEN lower(name) = ? THEN 0 " +
+                    "WHEN lower(name) LIKE ? THEN 1 ELSE 2 END, name COLLATE NOCASE " +
+                    "LIMIT ?",
+                arrayOf(pattern, pattern, normalized, prefix, limit.coerceIn(1, 500).toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) result.add(cursor.getString(0))
+            }
         }
-        return out
+        return result
     }
 
+    private fun sha256(file: File): String? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
+
+    /** Finds byte-for-byte identical images, not merely files with equal sizes. */
     fun findDuplicateImages(rootPath: String, max: Int): List<DuplicateImageItem> {
+        if (max <= 0) return emptyList()
         val root = File(rootPath)
-        val images = root.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase() in listOf("jpg", "jpeg", "png", "webp") }
-            .take(max * 10)
-            .toList()
-        val out = mutableListOf<DuplicateImageItem>()
-        val bySize = images.groupBy { it.length() }
-        for ((_, group) in bySize) {
-            if (group.size > 1) {
-                val first = group.first()
-                for (i in 1 until group.size) {
-                    out.add(DuplicateImageItem(group[i].absolutePath, first.absolutePath, 0.92f))
+        val images = runCatching {
+            root.walkTopDown().maxDepth(8)
+                .filter { it.isFile && it.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp") }
+                .take((max * 100).coerceAtMost(2_000))
+                .toList()
+        }.getOrDefault(emptyList())
+
+        val hashes = mutableMapOf<String, MutableList<File>>()
+        images.groupBy { it.length() }.values.filter { it.size > 1 }.flatten().forEach { file ->
+            val hash = sha256(file) ?: return@forEach
+            hashes.getOrPut(hash) { mutableListOf() }.add(file)
+        }
+
+        val duplicates = mutableListOf<DuplicateImageItem>()
+        hashes.values.filter { it.size > 1 }.forEach { group ->
+            val original = group.first()
+            group.drop(1).forEach { duplicate ->
+                if (duplicates.size < max) {
+                    duplicates.add(DuplicateImageItem(duplicate.absolutePath, original.absolutePath, 1f))
                 }
             }
         }
-        return out.take(max)
+        return duplicates
     }
 }
 ```
@@ -911,101 +1011,7 @@ class TranslationManager(@Suppress("UNUSED_PARAMETER") context: Context) {
         }
     }
 }
-```
-
-### app/src/main/java/com/example/profilemanager/ai/UnigramTokenizer.kt
-```kotlin
-package com.example.profilemanager.ai
-
-class UnigramTokenizer {
-    val bosId = 101
-    val eosId = 102
-
-    fun encode(text: String): List<Int> {
-        val ids = mutableListOf<Int>()
-        ids.add(0, bosId)
-        val words = text.lowercase()
-            .split(Regex("[^\\p{L}\\p{N}]+"))
-            .filter { it.isNotEmpty() }
-        for (w in words) {
-            for (ch in w) {
-                ids.add((ch.code % 30000) + 100)
-            }
-        }
-        return ids
-    }
-
-    companion object {
-        fun fromFile(@Suppress("UNUSED_PARAMETER") path: String): UnigramTokenizer = UnigramTokenizer()
-    }
-}
-```
-
-### app/src/main/java/com/example/profilemanager/ai/SemanticSearchEngine.kt
-```kotlin
-package com.example.profilemanager.ai
-
-import android.content.Context
-import com.example.profilemanager.data.FileItem
-import java.io.File
-import kotlin.math.sqrt
-
-class SemanticSearchEngine(private val context: Context) {
-    private val tokenizer: UnigramTokenizer by lazy {
-        val f = File(context.filesDir, "minilm/tokenizer.json")
-        if (!f.exists()) {
-            runCatching {
-                f.parentFile?.mkdirs()
-                context.assets.open("minilm/tokenizer.json").use { i ->
-                    f.outputStream().use { o -> i.copyTo(o) }
-                }
-            }
-        }
-        UnigramTokenizer.fromFile(f.absolutePath)
-    }
-
-    suspend fun search(query: String, files: List<FileItem>, limit: Int = 20): List<FileItem> {
-        val text = query.trim()
-        if (text.isEmpty()) return emptyList()
-        val all = tokenizer.encode(text.take(1000))
-        val ids = (if (all.size > 128) all.take(127) + tokenizer.eosId else all).map { it.toLong() }.toLongArray()
-        val mask = LongArray(ids.size) { 1L }
-        val qVec = embed(ids, mask)
-        return files.map { f ->
-            val fIds = tokenizer.encode((f.name + " " + f.path).take(300)).map { it.toLong() }.toLongArray()
-            val fVec = embed(fIds, LongArray(fIds.size) { 1L })
-            f to cosine(qVec, fVec)
-        }.filter { it.second > 0.03f }
-            .sortedByDescending { it.second }
-            .take(limit)
-            .map { it.first }
-    }
-
-    private fun embed(ids: LongArray, mask: LongArray): FloatArray {
-        val dim = 64
-        val v = FloatArray(dim)
-        for (i in ids.indices) {
-            if (mask[i] == 0L) continue
-            val id = ids[i]
-            v[(id % dim).toInt()] += 1f
-            v[((id * 31) % dim).toInt()] += 0.5f
-        }
-        var norm = 0f
-        for (x in v) norm += x * x
-        norm = sqrt(norm).coerceAtLeast(1e-6f)
-        for (i in v.indices) v[i] /= norm
-        return v
-    }
-
-    private fun cosine(a: FloatArray, b: FloatArray): Float {
-        var dot = 0f
-        for (i in a.indices) dot += a[i] * b[i]
-        return dot
-    }
-}
-```
-
-### app/src/main/java/com/example/profilemanager/ai/IndexingWorker.kt
+```### app/src/main/java/com/example/profilemanager/ai/IndexingWorker.kt
 ```kotlin
 package com.example.profilemanager.ai
 
@@ -1785,9 +1791,9 @@ fun StorageAnalysisScreen(app: ProFileManagerApp) {
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("الصور المكررة/المشابهة: ${duplicates.size}", style = MaterialTheme.typography.titleMedium)
+                    Text("الصور المتطابقة: ${duplicates.size}", style = MaterialTheme.typography.titleMedium)
                     duplicates.forEach { d ->
-                        Text("${d.duplicate} ← يشبه ${d.original}", style = MaterialTheme.typography.bodyMedium)
+                        Text("${d.duplicate} ← نسخة مطابقة لـ ${d.original}", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -2070,7 +2076,9 @@ import android.graphics.BitmapFactory
 import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -2097,12 +2105,13 @@ import androidx.compose.ui.unit.dp
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.profilemanager.ProFileManagerApp
-import com.example.profilemanager.ai.CommandParser
 import com.example.profilemanager.ai.IndexingWorker
 import com.example.profilemanager.data.FileItem
+import com.example.profilemanager.data.toFileItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun AiToolsScreen(app: ProFileManagerApp) {
@@ -2114,6 +2123,7 @@ fun AiToolsScreen(app: ProFileManagerApp) {
     var translateInput by remember { mutableStateOf("") }
     var translateOutput by remember { mutableStateOf("") }
     var ocrOutput by remember { mutableStateOf("") }
+    var indexedCount by remember { mutableStateOf(app.aiEngine.countIndexed()) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -2124,127 +2134,122 @@ fun AiToolsScreen(app: ProFileManagerApp) {
                 if (bmp != null) {
                     ocrOutput = app.ocrManager.extractText(bmp)
                     status = "تم استخراج النص من الصورة"
-                } else {
-                    ocrOutput = "تعذر فتح الصورة"
-                }
+                } else ocrOutput = "تعذر فتح الصورة"
             }
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.padding(16.dp)) {
-                Text("أدوات الذكاء والبحث الدلالي", style = MaterialTheme.typography.headlineMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(status, style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-
-        OutlinedButton(onClick = {
-            WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<IndexingWorker>().build())
-            status = "بدأت الفهرسة في الخلفية، انتظر قليلاً ثم ابحث"
-        }, modifier = Modifier.fillMaxWidth()) {
-            Text("فهرسة الملفات للبحث الدلالي (WorkManager)")
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = { Text("ابحث دلالياً أو اكتب أمراً (بحث، حذف، ضغط، ترجمة)") },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = {
-            scope.launch {
-                val parsed = CommandParser.parse(query)
-                status = "الأمر: $parsed"
-                val rootFiles = app.fileEngineRepository.listDirectory(
-                    Environment.getExternalStorageDirectory().absolutePath,
-                    false
-                )
-                results = app.semanticSearchEngine.search(query, rootFiles, 15)
-                status = "تم العثور على ${results.size} نتيجة"
-            }
-        }) { Text("تنفيذ البحث الذكي") }
-
-        Spacer(Modifier.height(12.dp))
-
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-            Column(Modifier.padding(12.dp)) {
-                Text("الترجمة الفورية (ML Kit)", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = translateInput,
-                    onValueChange = { translateInput = it },
-                    label = { Text("نص للترجمة") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(6.dp))
-                RowActions(
-                    onEnToAr = {
-                        scope.launch {
-                            translateOutput = app.translationManager.translate(translateInput, true).first
-                        }
-                    },
-                    onArToEn = {
-                        scope.launch {
-                            translateOutput = app.translationManager.translate(translateInput, false).first
-                        }
-                    }
-                )
-                if (translateOutput.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("الترجمة: $translateOutput", style = MaterialTheme.typography.bodyLarge)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-            Column(Modifier.padding(12.dp)) {
-                Text("استخراج النص من الصور (OCR)", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
-                Button(onClick = { imagePicker.launch("image/*") }) {
-                    Text("اختر صورة لاستخراج النص")
-                }
-                if (ocrOutput.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(ocrOutput.take(1000), style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        if (results.isNotEmpty()) {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
-            ) {
-                items(results, key = { it.path }) { item ->
-                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(item.name, style = MaterialTheme.typography.titleMedium)
-                            Text(item.path, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RowActions(onEnToAr: () -> Unit, onArToEn: () -> Unit) {
-    androidx.compose.foundation.layout.Row(
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Button(onClick = onEnToAr) { Text("إنجليزي ← عربي") }
-        OutlinedButton(onClick = onArToEn) { Text("عربي ← إنجليزي") }
+        item {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("أدوات الملفات الذكية", style = MaterialTheme.typography.headlineMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(status, style = MaterialTheme.typography.bodyMedium)
+                    Text("الملفات المفهرسة حالياً: $indexedCount", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+
+        item {
+            OutlinedButton(onClick = {
+                WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<IndexingWorker>().build())
+                status = "بدأت الفهرسة في الخلفية، انتظر قليلاً ثم ابحث"
+                indexedCount = app.aiEngine.countIndexed()
+            }, modifier = Modifier.fillMaxWidth()) {
+                Text("فهرسة الملفات للبحث السريع")
+            }
+        }
+
+        item {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("ابحث باسم الملف أو جزء من المسار") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = {
+                        scope.launch {
+                            val root = Environment.getExternalStorageDirectory().absolutePath
+                            val indexedItems = withContext(Dispatchers.IO) {
+                                app.aiEngine.search(query, 30).mapNotNull { path ->
+                                    val file = File(path)
+                                    if (file.exists()) file.toFileItem() else null
+                                }
+                            }
+                            val localItems = app.fileEngineRepository.searchLocal(root, query, false, 50)
+                            results = (indexedItems + localItems).distinctBy { it.path }.take(30)
+                            indexedCount = withContext(Dispatchers.IO) { app.aiEngine.countIndexed() }
+                            status = "نتائج البحث: ${results.size} • الملفات المفهرسة: $indexedCount"
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("بحث الآن") }
+                }
+            }
+        }
+
+        item {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("الترجمة الفورية (ML Kit)", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = translateInput,
+                        onValueChange = { translateInput = it },
+                        label = { Text("نص للترجمة") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            scope.launch { translateOutput = app.translationManager.translate(translateInput, true).first }
+                        }) { Text("من الإنجليزية إلى العربية") }
+                        OutlinedButton(onClick = {
+                            scope.launch { translateOutput = app.translationManager.translate(translateInput, false).first }
+                        }) { Text("من العربية إلى الإنجليزية") }
+                    }
+                    if (translateOutput.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("الترجمة: $translateOutput", style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("استخراج النص من الصور (OCR)", style = MaterialTheme.typography.titleMedium)
+                    Text("التعرّف الحالي يدعم النصوص اللاتينية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Button(onClick = { imagePicker.launch("image/*") }) {
+                        Text("اختر صورة لاستخراج النص")
+                    }
+                    if (ocrOutput.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(ocrOutput.take(1000), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+
+        items(results, key = { it.path }) { item ->
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Row(Modifier.padding(12.dp)) {
+                    FileItemIcon(item)
+                    Spacer(Modifier.height(8.dp))
+                    Column(Modifier.padding(start = 10.dp)) {
+                        Text(item.name, style = MaterialTheme.typography.titleMedium)
+                        Text(item.path, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
     }
 }
 ```
@@ -2362,7 +2367,7 @@ fun SettingsScreen(app: ProFileManagerApp) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("File Manager Pro v2.0", style = MaterialTheme.typography.bodyMedium)
+                Text("File Manager Pro v2.1.0", style = MaterialTheme.typography.bodyMedium)
                 Text("تطبيق إدارة ملفات احترافي بتصميم Material 3", style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -2411,7 +2416,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import com.example.profilemanager.ai.AiEngine
 import com.example.profilemanager.ai.OcrManager
-import com.example.profilemanager.ai.SemanticSearchEngine
 import com.example.profilemanager.ai.TranslationManager
 import com.example.profilemanager.data.ArchiveManager
 import com.example.profilemanager.data.FileEngineRepository
@@ -2431,7 +2435,6 @@ class ProFileManagerApp : Application() {
     val fileEngineRepository by lazy { FileEngineRepository(this) }
     val vaultManager by lazy { VaultManager(this) }
     val aiEngine by lazy { AiEngine(this) }
-    val semanticSearchEngine by lazy { SemanticSearchEngine(this) }
     val archiveManager by lazy { ArchiveManager() }
     val ocrManager by lazy { OcrManager() }
     val translationManager by lazy { TranslationManager(this) }
@@ -2519,4 +2522,83 @@ fun AppRoot() {
         }
     }
 }
+```
+
+
+### app/src/test/java/com/example/profilemanager/data/ArchiveManagerTest.kt
+```kotlin
+package com.example.profilemanager.data
+
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ArchiveManagerTest {
+    private fun tempDir(): File = File(
+        System.getProperty("java.io.tmpdir"),
+        "file-manager-pro-test-${System.nanoTime()}"
+    ).apply { mkdirs() }
+
+    @Test
+    fun createAndExtractZipPreservesFileContents() {
+        val root = tempDir()
+        try {
+            val source = File(root, "notes.txt").apply { writeText("File Manager Pro") }
+            val archive = File(root, "backup.zip")
+            val destination = File(root, "restored")
+            val manager = ArchiveManager()
+
+            assertTrue(manager.createZip(listOf(source), archive))
+            assertEquals(1, manager.extractZip(archive, destination))
+            assertEquals("File Manager Pro", File(destination, "notes.txt").readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun extractionRejectsZipSlipEntries() {
+        val root = tempDir()
+        try {
+            val archive = File(root, "malicious.zip")
+            ZipOutputStream(FileOutputStream(archive)).use { zip ->
+                zip.putNextEntry(ZipEntry("../escaped.txt"))
+                zip.write("not allowed".toByteArray())
+                zip.closeEntry()
+            }
+            val destination = File(root, "out")
+            val manager = ArchiveManager()
+
+            assertEquals(0, manager.extractZip(archive, destination))
+            assertFalse(File(root, "escaped.txt").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+}
+```
+
+
+### app/src/main/res/drawable/ic_launcher.xml
+```xml
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#1456C0"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M18,36c0,-4.4 3.6,-8 8,-8h18l9,9h29c4.4,0 8,3.6 8,8v27c0,4.4 -3.6,8 -8,8h-56c-4.4,0 -8,-3.6 -8,-8z" />
+    <path
+        android:fillColor="#78D8FF"
+        android:pathData="M18,49h72v7h-72z" />
+</vector>
 ```

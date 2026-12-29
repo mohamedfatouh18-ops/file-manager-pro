@@ -38,14 +38,17 @@ if not files:
 OVERRIDES = {
     "app/src/main/AndroidManifest.xml": r'''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application
         android:name=".ProFileManagerApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:label="File Manager Pro"
+        android:icon="@drawable/ic_launcher"
+        android:roundIcon="@drawable/ic_launcher"
+        android:usesCleartextTraffic="false"
         android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
         android:theme="@style/Theme.FileManagerPro">
@@ -82,110 +85,335 @@ OVERRIDES = {
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.CipherOutputStream
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
+/**
+ * Private file vault. New imports are encrypted with AES-256-GCM.
+ * The encryption key is derived from the user's PIN and a random salt.
+ */
 class VaultManager(private val context: Context) {
     private val prefs = context.getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
     private val vaultDir = File(context.filesDir, "vault").apply { mkdirs() }
+    @Volatile private var activeKey: SecretKeySpec? = null
 
-    private fun hash(pin: String): String {
+    private val random = SecureRandom()
+    private val magic = byteArrayOf(0x46, 0x4D, 0x56, 0x31) // FMV1
+    private val saltKey = "pin_salt"
+    private val hashKey = "pin_hash"
+
+    private fun derive(pin: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 250_000, 256)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1")
+                .generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun verifier(keyBytes: ByteArray): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update("FileManagerProVaultVerifier".toByteArray())
+        return digest.digest(keyBytes)
+    }
+
+    private fun encoded(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+    fun hasPin(): Boolean = !prefs.getString(hashKey, null).isNullOrEmpty()
+
+    @Synchronized
+    fun setPin(pin: String) {
+        require(pin.length >= 4) { "PIN must contain at least four digits" }
+        val salt = ByteArray(16).also(random::nextBytes)
+        val keyBytes = derive(pin, salt)
+        prefs.edit()
+            .putString(saltKey, encoded(salt))
+            .putString(hashKey, encoded(verifier(keyBytes)))
+            .apply()
+        activeKey = SecretKeySpec(keyBytes, "AES")
+    }
+
+    private fun legacyHash(pin: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
         return digest.digest(pin.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
-    fun hasPin(): Boolean = !prefs.getString("pin_hash", null).isNullOrEmpty()
-
-    fun setPin(pin: String) {
-        prefs.edit().putString("pin_hash", hash(pin)).apply()
+    fun verifyPin(pin: String): Boolean {
+        val saltText = prefs.getString(saltKey, null)
+        val expectedText = prefs.getString(hashKey, null) ?: return false
+        if (saltText == null) return MessageDigest.isEqual(
+            legacyHash(pin).toByteArray(), expectedText.toByteArray()
+        )
+        return runCatching {
+            val candidate = derive(pin, Base64.decode(saltText, Base64.NO_WRAP))
+            MessageDigest.isEqual(verifier(candidate), Base64.decode(expectedText, Base64.NO_WRAP))
+        }.getOrDefault(false)
     }
 
-    fun verifyPin(pin: String): Boolean = hash(pin) == prefs.getString("pin_hash", null)
+    @Synchronized
+    fun unlock(pin: String): Boolean {
+        val saltText = prefs.getString(saltKey, null)
+        val expectedText = prefs.getString(hashKey, null) ?: return false
+        // Upgrade PINs created by the previous SHA-256-only vault implementation.
+        if (saltText == null) {
+            if (!MessageDigest.isEqual(legacyHash(pin).toByteArray(), expectedText.toByteArray())) return false
+            setPin(pin)
+            migrateLegacyFiles()
+            return true
+        }
+        val keyBytes = runCatching {
+            derive(pin, Base64.decode(saltText, Base64.NO_WRAP))
+        }.getOrNull() ?: return false
+        if (!MessageDigest.isEqual(verifier(keyBytes), runCatching {
+                Base64.decode(expectedText, Base64.NO_WRAP)
+            }.getOrDefault(ByteArray(0)))) return false
+        activeKey = SecretKeySpec(keyBytes, "AES")
+        migrateLegacyFiles()
+        return true
+    }
+
+    @Synchronized
+    fun lock() {
+        activeKey = null
+    }
 
     fun listVaultFiles(): List<FileItem> =
-        vaultDir.listFiles()?.map { it.toFileItem() }?.sortedByDescending { it.lastModified } ?: emptyList()
+        vaultDir.listFiles()
+            ?.filterNot { it.name.endsWith(".tmp") || it.name.contains(".rekey-") || it.name.endsWith(".migrating") || it.name.endsWith(".legacy") }
+            ?.map { it.toFileItem() }
+            ?.sortedByDescending { it.lastModified }
+            ?: emptyList()
+
+    private fun isEncrypted(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() < 16) return@runCatching false
+        FileInputStream(file).use { input ->
+            val header = ByteArray(4)
+            input.read(header) == 4 && header.contentEquals(magic)
+        }
+    }.getOrDefault(false)
+
+    private fun writeEncrypted(inputFile: File, outputFile: File, key: SecretKeySpec) {
+        val iv = ByteArray(12).also(random::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        DataOutputStream(BufferedOutputStream(FileOutputStream(outputFile))).use { header ->
+            header.write(magic)
+            header.write(iv)
+            header.flush()
+        }
+        CipherOutputStream(BufferedOutputStream(FileOutputStream(outputFile, true)), cipher).use { encrypted ->
+            FileInputStream(inputFile).use { source -> source.copyTo(encrypted) }
+        }
+    }
+
+    private fun writeEncrypted(input: java.io.InputStream, outputFile: File, key: SecretKeySpec) {
+        val iv = ByteArray(12).also(random::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        DataOutputStream(BufferedOutputStream(FileOutputStream(outputFile))).use { header ->
+            header.write(magic)
+            header.write(iv)
+            header.flush()
+        }
+        CipherOutputStream(BufferedOutputStream(FileOutputStream(outputFile, true)), cipher).use { encrypted ->
+            input.copyTo(encrypted)
+        }
+    }
+
+    private fun decryptToFile(source: File, destination: File, key: SecretKeySpec): Boolean {
+        return runCatching {
+            if (!isEncrypted(source)) {
+                FileInputStream(source).use { plain -> FileOutputStream(destination).use { plain.copyTo(it) } }
+            } else {
+                DataInputStream(BufferedInputStream(FileInputStream(source))).use { input ->
+                    val header = ByteArray(4)
+                    input.readFully(header)
+                    if (!header.contentEquals(magic)) throw SecurityException("Invalid vault file")
+                    val iv = ByteArray(12)
+                    input.readFully(iv)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                    CipherInputStream(input, cipher).use { decrypted ->
+                        FileOutputStream(destination).use { output -> decrypted.copyTo(output) }
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Encrypt files created by earlier versions the first time the vault is unlocked. */
+    private fun migrateLegacyFiles() {
+        val key = activeKey ?: return
+        vaultDir.listFiles()?.filter { it.isFile && !isEncrypted(it) }?.forEach { file ->
+            val temp = File(vaultDir, file.name + ".migrating")
+            val backup = File(vaultDir, file.name + ".legacy")
+            val migrated = runCatching {
+                writeEncrypted(file, temp, key)
+                if (temp.length() <= 16 || !file.renameTo(backup)) {
+                    temp.delete()
+                    false
+                } else if (temp.renameTo(file)) {
+                    backup.delete()
+                    true
+                } else {
+                    backup.renameTo(file)
+                    temp.delete()
+                    false
+                }
+            }.getOrDefault(false)
+            if (!migrated) {
+                temp.delete()
+                if (backup.exists() && !file.exists()) backup.renameTo(file)
+            }
+        }
+    }
 
     fun importFiles(paths: List<String>): Int {
+        val key = activeKey ?: return 0
         var count = 0
-        for (p in paths) {
-            val src = File(p)
-            if (src.exists()) {
-                var dst = File(vaultDir, src.name)
-                var i = 1
-                while (dst.exists()) {
-                    dst = File(vaultDir, "${src.nameWithoutExtension}_$i.${src.extension}")
-                    i++
-                }
-                if (src.isDirectory) {
-                    src.copyRecursively(dst, overwrite = true)
-                    src.deleteRecursively()
-                } else {
-                    src.copyTo(dst, overwrite = true)
-                    src.delete()
-                }
-                count++
+        for (path in paths) {
+            val source = File(path)
+            if (!source.isFile || !source.exists()) continue
+            var destination = File(vaultDir, source.name)
+            var index = 1
+            while (destination.exists()) {
+                destination = File(vaultDir, "${source.nameWithoutExtension}_${index}.${source.extension}")
+                index++
             }
+            val temp = File(vaultDir, destination.name + ".tmp")
+            // Keep the copy transactional and delete the source only after the encrypted file is committed.
+            val written = runCatching {
+                if (!temp.exists() || temp.length() <= 16) writeEncrypted(source, temp, key)
+                temp.length() > 16 && temp.renameTo(destination)
+            }.getOrDefault(false)
+            if (written && source.delete()) count++ else temp.delete()
         }
         return count
     }
 
     fun importUris(context: Context, uris: List<Uri>): Int {
+        val key = activeKey ?: return 0
         var count = 0
         for (uri in uris) {
             runCatching {
                 var name = "file_${System.currentTimeMillis()}"
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) {
-                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) name = c.getString(idx) ?: name
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (index >= 0) name = File(cursor.getString(index) ?: name).name
                     }
                 }
-                var dst = File(vaultDir, name)
-                var i = 1
-                while (dst.exists()) {
-                    dst = File(vaultDir, "${dst.nameWithoutExtension}_$i.${dst.extension}")
-                    i++
+                var destination = File(vaultDir, name)
+                var suffix = 1
+                while (destination.exists()) {
+                    destination = File(vaultDir, "${File(name).nameWithoutExtension}_${suffix}.${File(name).extension}")
+                    suffix++
                 }
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    dst.outputStream().use { output -> input.copyTo(output) }
-                }
-                count++
+                val temp = File(vaultDir, destination.name + ".tmp")
+                val input = context.contentResolver.openInputStream(uri) ?: return@runCatching
+                input.use { writeEncrypted(it, temp, key) }
+                if (temp.length() > 16 && temp.renameTo(destination)) count++ else temp.delete()
             }
         }
         return count
     }
 
-    fun restoreFile(vaultPath: String, destDir: String): Boolean {
-        val src = File(vaultPath)
-        if (!src.exists()) return false
-        val dstDir = File(destDir).apply { mkdirs() }
-        var dst = File(dstDir, src.name)
-        var i = 1
-        while (dst.exists()) {
-            dst = File(dstDir, "${src.nameWithoutExtension}_$i.${src.extension}")
-            i++
-        }
-        return runCatching {
-            if (src.isDirectory) {
-                src.copyRecursively(dst, overwrite = true)
-                src.deleteRecursively()
-            } else {
-                src.copyTo(dst, overwrite = true)
-                src.delete()
+    @Synchronized
+    fun changePin(oldPin: String, newPin: String): Boolean {
+        if (newPin.length < 4 || !verifyPin(oldPin)) return false
+        val oldKey = activeKey ?: return false
+        val newSalt = ByteArray(16).also(random::nextBytes)
+        val newBytes = derive(newPin, newSalt)
+        val newKey = SecretKeySpec(newBytes, "AES")
+        val files = vaultDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: emptyList()
+        val staged = mutableListOf<Triple<File, File, File>>()
+        try {
+            for (file in files) {
+                val plain = File(vaultDir, file.name + ".rekey-plain")
+                val encrypted = File(vaultDir, file.name + ".rekey-new")
+                if (!decryptToFile(file, plain, oldKey)) throw IllegalStateException("Could not decrypt vault item")
+                writeEncrypted(plain, encrypted, newKey)
+                plain.delete()
+                if (encrypted.length() <= 16) throw IllegalStateException("Could not encrypt vault item")
+                staged.add(Triple(file, encrypted, File(vaultDir, file.name + ".rekey-old")))
             }
-            true
-        }.getOrDefault(false)
+            for ((original, replacement, backup) in staged) {
+                if (!original.renameTo(backup)) throw IllegalStateException("Could not stage vault item")
+                if (!replacement.renameTo(original)) {
+                    backup.renameTo(original)
+                    throw IllegalStateException("Could not replace vault item")
+                }
+            }
+            staged.forEach { it.third.delete() }
+            prefs.edit()
+                .putString(saltKey, encoded(newSalt))
+                .putString(hashKey, encoded(verifier(newBytes)))
+                .apply()
+            activeKey = newKey
+            return true
+        } catch (_: Exception) {
+            staged.forEach { (original, replacement, backup) ->
+                if (backup.exists()) {
+                    original.delete()
+                    backup.renameTo(original)
+                }
+                replacement.delete()
+            }
+            vaultDir.listFiles()?.filter { it.name.contains(".rekey-") }?.forEach { it.delete() }
+            return false
+        }
+    }
+
+    fun restoreFile(vaultPath: String, destDir: String): Boolean {
+        val key = activeKey ?: return false
+        val source = File(vaultPath)
+        if (!source.exists() || !source.isFile) return false
+        val directory = File(destDir).apply { mkdirs() }
+        var destination = File(directory, source.name)
+        var suffix = 1
+        while (destination.exists()) {
+            destination = File(directory, "${source.nameWithoutExtension}_${suffix}.${source.extension}")
+            suffix++
+        }
+        val decrypted = decryptToFile(source, destination, key)
+        if (!decrypted) {
+            destination.delete()
+            return false
+        }
+        if (!source.delete()) {
+            destination.delete()
+            return false
+        }
+        return true
     }
 
     fun deleteFile(vaultPath: String): Boolean = File(vaultPath).deleteRecursively()
 }
 ''',
     "app/src/main/java/com/example/profilemanager/ai/AiEngine.kt": r'''package com.example.profilemanager.ai
-
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 
 data class DuplicateImageItem(
     val duplicate: String,
@@ -193,84 +421,130 @@ data class DuplicateImageItem(
     val similarity: Float
 )
 
+/**
+ * On-device file index and exact duplicate detector.
+ * Uses standard SQLite tables for compatibility with older Android SQLite builds.
+ */
 class AiEngine(private val context: Context) {
     private val db: SQLiteDatabase by lazy {
-        val f = File(context.filesDir, "ai_index.db")
-        SQLiteDatabase.openOrCreateDatabase(f, null).apply {
+        val databaseFile = File(context.filesDir, "ai_index.db")
+        SQLiteDatabase.openOrCreateDatabase(databaseFile, null).apply {
             execSQL(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS files_fts " +
-                    "USING fts5(path, name, tokenize='unicode61 remove_diacritics=1')"
+                "CREATE TABLE IF NOT EXISTS files_index (" +
+                    "path TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)"
             )
+            execSQL("CREATE INDEX IF NOT EXISTS idx_files_index_name ON files_index(name)")
         }
     }
 
     fun indexFile(path: String, name: String) {
-        val cv = ContentValues()
-        cv.put("path", path)
-        cv.put("name", name)
-        db.insert("files_fts", null, cv)
+        val values = ContentValues().apply {
+            put("path", path)
+            put("name", name)
+        }
+        db.insertWithOnConflict("files_index", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     fun clearIndex() {
-        db.delete("files_fts", null, null)
+        db.delete("files_index", null, null)
     }
 
     fun countIndexed(): Int = runCatching {
-        db.rawQuery("SELECT COUNT(*) FROM files_fts", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else 0
+        db.rawQuery("SELECT COUNT(*) FROM files_index", null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
     }.getOrDefault(0)
 
     fun search(query: String, limit: Int = 30): List<String> {
-        val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        val safeFts = q.replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").trim()
-        if (safeFts.isNotEmpty()) {
-            runCatching {
-                db.rawQuery(
-                    "SELECT path FROM files_fts WHERE files_fts MATCH ? LIMIT ?",
-                    arrayOf("$safeFts*", limit.toString())
-                ).use { c ->
-                    while (c.moveToNext()) out.add(c.getString(0))
-                }
+        val normalized = query.trim().lowercase()
+        if (normalized.isEmpty()) return emptyList()
+        val pattern = "%$normalized%"
+        val prefix = "$normalized%"
+        val result = mutableListOf<String>()
+        runCatching {
+            db.rawQuery(
+                "SELECT path FROM files_index " +
+                    "WHERE lower(name) LIKE ? OR lower(path) LIKE ? " +
+                    "ORDER BY CASE WHEN lower(name) = ? THEN 0 " +
+                    "WHEN lower(name) LIKE ? THEN 1 ELSE 2 END, name COLLATE NOCASE " +
+                    "LIMIT ?",
+                arrayOf(pattern, pattern, normalized, prefix, limit.coerceIn(1, 500).toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) result.add(cursor.getString(0))
             }
         }
-        if (out.size < limit) {
-            runCatching {
-                db.rawQuery(
-                    "SELECT path FROM files_fts WHERE name LIKE ? LIMIT ?",
-                    arrayOf("%$q%", limit.toString())
-                ).use { c ->
-                    while (c.moveToNext()) {
-                        val p = c.getString(0)
-                        if (!out.contains(p)) out.add(p)
-                    }
-                }
-            }
-        }
-        return out.take(limit)
+        return result
     }
 
+    private fun sha256(file: File): String? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
+
+    /** Finds byte-for-byte identical images, not merely files with equal sizes. */
     fun findDuplicateImages(rootPath: String, max: Int): List<DuplicateImageItem> {
+        if (max <= 0) return emptyList()
         val root = File(rootPath)
-        val images = root.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase() in listOf("jpg", "jpeg", "png", "webp") }
-            .take(max * 10)
-            .toList()
-        val out = mutableListOf<DuplicateImageItem>()
-        val bySize = images.groupBy { it.length() }
-        for ((_, group) in bySize) {
-            if (group.size > 1) {
-                val first = group.first()
-                for (i in 1 until group.size) {
-                    out.add(DuplicateImageItem(group[i].absolutePath, first.absolutePath, 0.92f))
+        val images = runCatching {
+            root.walkTopDown().maxDepth(8)
+                .filter { it.isFile && it.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp") }
+                .take((max * 100).coerceAtMost(2_000))
+                .toList()
+        }.getOrDefault(emptyList())
+
+        val hashes = mutableMapOf<String, MutableList<File>>()
+        images.groupBy { it.length() }.values.filter { it.size > 1 }.flatten().forEach { file ->
+            val hash = sha256(file) ?: return@forEach
+            hashes.getOrPut(hash) { mutableListOf() }.add(file)
+        }
+
+        val duplicates = mutableListOf<DuplicateImageItem>()
+        hashes.values.filter { it.size > 1 }.forEach { group ->
+            val original = group.first()
+            group.drop(1).forEach { duplicate ->
+                if (duplicates.size < max) {
+                    duplicates.add(DuplicateImageItem(duplicate.absolutePath, original.absolutePath, 1f))
                 }
             }
         }
-        return out.take(max)
+        return duplicates
     }
 }
+
+''',
+    "app/src/main/java/com/example/profilemanager/ai/IndexingWorker.kt": r'''package com.example.profilemanager.ai
+
+import android.content.Context
+import android.os.Environment
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import com.example.profilemanager.ProFileManagerApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+class IndexingWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? ProFileManagerApp ?: return Result.success()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val root = Environment.getExternalStorageDirectory()
+                app.aiEngine.clearIndex()
+                root.walkTopDown().maxDepth(5)
+                    .filter { it.isFile && !it.name.startsWith(".") }
+                    .take(2_000)
+                    .forEach { file -> app.aiEngine.indexFile(file.absolutePath, file.name) }
+                Result.success()
+            }.getOrElse { Result.retry() }
+        }
+    }
 ''',
     "app/src/main/java/com/example/profilemanager/ui/Components.kt": r'''package com.example.profilemanager.ui
 
@@ -762,14 +1036,7 @@ fun FilesScreen(app: ProFileManagerApp) {
                                 refresh()
                             }
                         }) { Text("للسلة") }
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                val n = withContext(Dispatchers.IO) { app.vaultManager.importFiles(selected.toList()) }
-                                statusMsg = if (n > 0) "تم نقل $n عنصر إلى الخزنة" else "فشل النقل للخزنة"
-                                selected = emptySet()
-                                refresh()
-                            }
-                        }) { Text("للخزنة") }
+
                         OutlinedButton(onClick = {
                             scope.launch {
                                 val zipOut = File(currentPath, "archive_${System.currentTimeMillis()}.zip")
@@ -1003,6 +1270,7 @@ package com.example.profilemanager.ui
 
 import android.os.Environment
 import android.os.StatFs
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -1011,8 +1279,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -1033,7 +1303,9 @@ import com.example.profilemanager.ProFileManagerApp
 import com.example.profilemanager.ai.DuplicateImageItem
 import com.example.profilemanager.data.FileItem
 import com.example.profilemanager.data.formatBytes
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ScanType { QUICK, DEEP }
 
@@ -1062,7 +1334,7 @@ fun StorageAnalysisScreen(app: ProFileManagerApp) {
             val junk = repo.findJunkAndLarge(rootPath, 200).toMutableList()
             if (type == ScanType.DEEP) {
                 junk.addAll(repo.findEmptyFolders(rootPath))
-                duplicates = app.aiEngine.findDuplicateImages(rootPath, 5)
+                duplicates = withContext(Dispatchers.IO) { app.aiEngine.findDuplicateImages(rootPath, 5) }
             } else {
                 duplicates = emptyList()
             }
@@ -1121,9 +1393,9 @@ fun StorageAnalysisScreen(app: ProFileManagerApp) {
         if (duplicates.isNotEmpty()) {
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("الصور المكررة/المشابهة: ${duplicates.size}", style = MaterialTheme.typography.titleMedium)
+                    Text("الصور المتطابقة: ${duplicates.size}", style = MaterialTheme.typography.titleMedium)
                     duplicates.forEach { d ->
-                        Text("${d.duplicate} ← يشبه ${d.original}", style = MaterialTheme.typography.bodyMedium)
+                        Text("${d.duplicate} ← نسخة مطابقة لـ ${d.original}", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -1196,6 +1468,7 @@ package com.example.profilemanager.ui
 import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -1207,6 +1480,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -1217,6 +1491,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1249,12 +1524,16 @@ fun VaultScreen(app: ProFileManagerApp) {
     var oldPin by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
 
+    DisposableEffect(vault) {
+        onDispose { vault.lock() }
+    }
+
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
                 val count = withContext(Dispatchers.IO) { vault.importUris(context, uris) }
                 status = "تم استيراد $count ملف إلى الخزنة"
-                vaultItems = vault.listVaultFiles()
+                vaultItems = withContext(Dispatchers.IO) { vault.listVaultFiles() }
             }
         }
     }
@@ -1308,13 +1587,16 @@ fun VaultScreen(app: ProFileManagerApp) {
                             pinInput.length < 4 -> pinError = "الرمز يجب أن يكون 4 أرقام على الأقل"
                             pinInput != confirmPinInput -> pinError = "الرمزان غير متطابقين"
                             else -> {
-                                vault.setPin(pinInput)
-                                hasPin = true
-                                unlocked = true
-                                pinInput = ""
-                                confirmPinInput = ""
-                                pinError = ""
-                                status = "تم إنشاء الخزنة وفتحها"
+                                val newPinValue = pinInput
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { vault.setPin(newPinValue) }
+                                    hasPin = true
+                                    unlocked = true
+                                    pinInput = ""
+                                    confirmPinInput = ""
+                                    pinError = ""
+                                    status = "تم إنشاء الخزنة وفتحها"
+                                }
                             }
                         }
                     }) { Text("إنشاء وفتح") }
@@ -1338,12 +1620,16 @@ fun VaultScreen(app: ProFileManagerApp) {
                     }
                     Spacer(Modifier.height(10.dp))
                     Button(onClick = {
-                        if (vault.verifyPin(pinInput)) {
-                            unlocked = true
-                            pinInput = ""
-                            pinError = ""
-                            status = "تم فتح الخزنة"
-                        } else pinError = "رمز PIN غير صحيح"
+                        val enteredPin = pinInput
+                        scope.launch {
+                            val valid = withContext(Dispatchers.IO) { vault.unlock(enteredPin) }
+                            if (valid) {
+                                unlocked = true
+                                pinInput = ""
+                                pinError = ""
+                                status = "تم فتح الخزنة"
+                            } else pinError = "رمز PIN غير صحيح"
+                        }
                     }) { Text("فتح") }
                 }
             }
@@ -1356,12 +1642,14 @@ fun VaultScreen(app: ProFileManagerApp) {
                 OutlinedButton(onClick = { showChangePin = true }) { Text("تغيير PIN") }
                 OutlinedButton(onClick = {
                     scope.launch {
-                        val restored = vaultItems.count { vault.restoreFile(it.path, Environment.getExternalStorageDirectory().absolutePath) }
+                        val restored = withContext(Dispatchers.IO) {
+                            vaultItems.count { vault.restoreFile(it.path, Environment.getExternalStorageDirectory().absolutePath) }
+                        }
                         status = "تم استعادة $restored ملف"
                         refreshVault()
                     }
                 }) { Text("استعادة الكل") }
-                OutlinedButton(onClick = { unlocked = false; status = "تم قفل الخزنة" }) { Text("قفل") }
+                OutlinedButton(onClick = { vault.lock(); unlocked = false; status = "تم قفل الخزنة" }) { Text("قفل") }
             }
             Spacer(Modifier.height(8.dp))
             if (vaultItems.isEmpty()) {
@@ -1384,15 +1672,20 @@ fun VaultScreen(app: ProFileManagerApp) {
                                     Text(item.formattedSize, style = MaterialTheme.typography.bodyMedium)
                                 }
                                 TextButton(onClick = {
-                                    if (vault.restoreFile(item.path, Environment.getExternalStorageDirectory().absolutePath)) {
-                                        status = "تم استعادة ${item.name}"
-                                    } else status = "فشل الاستعادة"
-                                    scope.launch { refreshVault() }
+                                    scope.launch {
+                                        val restored = withContext(Dispatchers.IO) {
+                                            vault.restoreFile(item.path, Environment.getExternalStorageDirectory().absolutePath)
+                                        }
+                                        status = if (restored) "تم استعادة ${item.name}" else "فشل الاستعادة"
+                                        refreshVault()
+                                    }
                                 }) { Text("استعادة") }
                                 TextButton(onClick = {
-                                    vault.deleteFile(item.path)
-                                    status = "تم حذف ${item.name} نهائيًا"
-                                    scope.launch { refreshVault() }
+                                    scope.launch {
+                                        val deleted = withContext(Dispatchers.IO) { vault.deleteFile(item.path) }
+                                        status = if (deleted) "تم حذف ${item.name} نهائيًا" else "تعذر حذف الملف"
+                                        refreshVault()
+                                    }
                                 }) { Text("حذف") }
                             }
                         }
@@ -1426,14 +1719,15 @@ fun VaultScreen(app: ProFileManagerApp) {
             confirmButton = {
                 TextButton(onClick = {
                     when {
-                        !vault.verifyPin(oldPin) -> status = "الرمز الحالي غير صحيح"
                         newPin.length < 4 -> status = "الرمز الجديد قصير جداً"
-                        else -> {
-                            vault.setPin(newPin)
-                            status = "تم تغيير رمز PIN بنجاح"
-                            showChangePin = false
-                            oldPin = ""
-                            newPin = ""
+                        else -> scope.launch {
+                            val changed = withContext(Dispatchers.IO) { vault.changePin(oldPin, newPin) }
+                            if (changed) {
+                                status = "تم تغيير رمز PIN بنجاح"
+                                showChangePin = false
+                                oldPin = ""
+                                newPin = ""
+                            } else status = "تعذر تغيير الرمز؛ لم يتم تعديل ملفات الخزنة"
                         }
                     }
                 }) { Text("حفظ") }
@@ -1479,7 +1773,6 @@ import androidx.compose.ui.unit.dp
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.profilemanager.ProFileManagerApp
-import com.example.profilemanager.ai.CommandParser
 import com.example.profilemanager.ai.IndexingWorker
 import com.example.profilemanager.data.FileItem
 import com.example.profilemanager.data.toFileItem
@@ -1521,7 +1814,7 @@ fun AiToolsScreen(app: ProFileManagerApp) {
         item {
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("أدوات الذكاء والبحث الدلالي", style = MaterialTheme.typography.headlineMedium)
+                    Text("أدوات الملفات الذكية", style = MaterialTheme.typography.headlineMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(status, style = MaterialTheme.typography.bodyMedium)
                     Text("الملفات المفهرسة حالياً: $indexedCount", style = MaterialTheme.typography.bodyMedium)
@@ -1535,7 +1828,7 @@ fun AiToolsScreen(app: ProFileManagerApp) {
                 status = "بدأت الفهرسة في الخلفية، انتظر قليلاً ثم ابحث"
                 indexedCount = app.aiEngine.countIndexed()
             }, modifier = Modifier.fillMaxWidth()) {
-                Text("فهرسة الملفات للبحث الدلالي (WorkManager)")
+                Text("فهرسة الملفات للبحث السريع")
             }
         }
 
@@ -1545,25 +1838,25 @@ fun AiToolsScreen(app: ProFileManagerApp) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text("ابحث دلالياً أو اكتب أمراً (بحث، حذف، ضغط، ترجمة)") },
+                        label = { Text("ابحث باسم الملف أو جزء من المسار") },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
                     Button(onClick = {
                         scope.launch {
-                            val parsed = CommandParser.parse(query)
                             val root = Environment.getExternalStorageDirectory().absolutePath
-                            val indexedPaths = app.aiEngine.search(query, 30)
-                            val indexedItems = indexedPaths.map { File(it).toFileItem() }.filter { File(it.path).exists() }
+                            val indexedItems = withContext(Dispatchers.IO) {
+                                app.aiEngine.search(query, 30).mapNotNull { path ->
+                                    val file = File(path)
+                                    if (file.exists()) file.toFileItem() else null
+                                }
+                            }
                             val localItems = app.fileEngineRepository.searchLocal(root, query, false, 50)
-                            val merged = (indexedItems + localItems).distinctBy { it.path }
-                            val semantic = app.semanticSearchEngine.search(query, merged, 20)
-                            val finalList = (semantic + merged).distinctBy { it.path }.take(30)
-                            results = finalList
-                            indexedCount = app.aiEngine.countIndexed()
-                            status = "الأمر: $parsed • النتائج: ${results.size} • المفهرس: $indexedCount"
+                            results = (indexedItems + localItems).distinctBy { it.path }.take(30)
+                            indexedCount = withContext(Dispatchers.IO) { app.aiEngine.countIndexed() }
+                            status = "نتائج البحث: ${results.size} • الملفات المفهرسة: $indexedCount"
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("تنفيذ البحث الذكي") }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("بحث الآن") }
                 }
             }
         }
@@ -1583,10 +1876,10 @@ fun AiToolsScreen(app: ProFileManagerApp) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             scope.launch { translateOutput = app.translationManager.translate(translateInput, true).first }
-                        }) { Text("إنجليزي ← عربي") }
+                        }) { Text("من الإنجليزية إلى العربية") }
                         OutlinedButton(onClick = {
                             scope.launch { translateOutput = app.translationManager.translate(translateInput, false).first }
-                        }) { Text("عربي ← إنجليزي") }
+                        }) { Text("من العربية إلى الإنجليزية") }
                     }
                     if (translateOutput.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
@@ -1600,6 +1893,7 @@ fun AiToolsScreen(app: ProFileManagerApp) {
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Text("استخراج النص من الصور (OCR)", style = MaterialTheme.typography.titleMedium)
+                    Text("التعرّف الحالي يدعم النصوص اللاتينية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     Button(onClick = { imagePicker.launch("image/*") }) {
                         Text("اختر صورة لاستخراج النص")
@@ -1668,7 +1962,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import com.example.profilemanager.ai.AiEngine
 import com.example.profilemanager.ai.OcrManager
-import com.example.profilemanager.ai.SemanticSearchEngine
 import com.example.profilemanager.ai.TranslationManager
 import com.example.profilemanager.data.ArchiveManager
 import com.example.profilemanager.data.FileEngineRepository
@@ -1688,7 +1981,6 @@ class ProFileManagerApp : Application() {
     val fileEngineRepository by lazy { FileEngineRepository(this) }
     val vaultManager by lazy { VaultManager(this) }
     val aiEngine by lazy { AiEngine(this) }
-    val semanticSearchEngine by lazy { SemanticSearchEngine(this) }
     val archiveManager by lazy { ArchiveManager() }
     val ocrManager by lazy { OcrManager() }
     val translationManager by lazy { TranslationManager(this) }
