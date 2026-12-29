@@ -4,7 +4,7 @@ A modern Android file manager built with Kotlin, Jetpack Compose and Material 3,
 
 ## Current release line
 
-- App version: **2.2.0**
+- App version: **2.3.0**
 - Android minimum: **Android 7.0 (API 24)**
 - Modern variant target SDK: **35**
 - Legacy variant target SDK: **29** (recommended for Android 10 and compatible Android 11 devices)
@@ -12,7 +12,8 @@ A modern Android file manager built with Kotlin, Jetpack Compose and Material 3,
 
 ## Features
 
-- Browse folders and files with sorting, quick search, selection and file details.
+- Browse folders and files with sorting, quick search, selection, file details, persistent favorites and recent-file shortcuts.
+- Browse user-granted SD-card and USB OTG folders through Android's Storage Access Framework; open supported files with installed apps.
 - Create folders and text files; rename, copy, move, share and preview supported files.
 - Trash with restore and configurable retention.
 - ZIP creation and extraction with path traversal protection, entry-count limits and extraction-size limits.
