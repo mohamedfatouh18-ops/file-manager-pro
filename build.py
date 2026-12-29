@@ -353,8 +353,8 @@ class VaultManager(private val context: Context) {
                     backup.renameTo(original)
                 }
                 replacement.delete()
-                File(vaultDir, original.name + ".rekey-plain").delete()
             }
+            vaultDir.listFiles()?.filter { it.name.contains(".rekey-") }?.forEach { it.delete() }
             return false
         }
     }
