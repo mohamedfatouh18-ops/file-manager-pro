@@ -30,7 +30,7 @@ cd project
 gradle --no-daemon testDebugUnitTest assembleDebug assembleRelease
 ```
 
-The GitHub Actions workflow performs the same generation, downloads the multilingual semantic model, runs unit tests and publishes Debug and Release APK artifacts.
+The GitHub Actions workflow performs the same generation, downloads the multilingual semantic model, runs unit tests and publishes separate ARM64 and ARMv7 Debug and Release APK artifacts to avoid bundling unused CPU architectures.
 
 ## Security notes
 
