@@ -17,7 +17,7 @@ A modern Android file manager built with Kotlin, Jetpack Compose and Material 3,
 - ZIP creation and extraction with path traversal protection, entry-count limits and extraction-size limits.
 - Private vault with PIN-derived key material and AES-256-GCM encryption for new imports.
 - Storage usage analysis, large/junk file scanning and duplicate-image analysis.
-- OCR, translation utilities and indexed local file search and background indexing.
+- Latin-script OCR, Arabic/English translation utilities, indexed local file search and background indexing.
 - Arabic RTL layout, Material 3 light/dark/system themes.
 
 ## Build
