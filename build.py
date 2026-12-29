@@ -81,7 +81,6 @@ OVERRIDES = {
 </paths>
 ''',
     "app/src/main/java/com/example/profilemanager/data/VaultManager.kt": r'''package com.example.profilemanager.data
-package com.example.profilemanager.data
 
 import android.content.Context
 import android.net.Uri
