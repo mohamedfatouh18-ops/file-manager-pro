@@ -848,6 +848,10 @@ fun FilesScreen(app: ProFileManagerApp) {
     var globalSearchMode by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val quickPrefs = remember { context.getSharedPreferences("quick_access", 0) }
+    var favoritePaths by remember { mutableStateOf(quickPrefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
+    var recentPaths by remember { mutableStateOf(quickPrefs.getStringSet("recent", emptySet())?.toList() ?: emptyList()) }
+    var quickFilter by remember { mutableStateOf("all") }
     var sortOption by remember { mutableStateOf(settings.defaultSort) }
     var loading by remember { mutableStateOf(false) }
     var showTrash by remember { mutableStateOf(false) }
@@ -915,6 +919,8 @@ fun FilesScreen(app: ProFileManagerApp) {
     val displayList = when {
         showTrash -> if (query.isBlank()) trashItems else trashItems.filter { it.name.contains(query, true) }
         globalSearchMode -> globalResults
+        quickFilter == "favorites" -> favoritePaths.mapNotNull { path -> File(path).takeIf { it.exists() }?.toFileItem() }
+        quickFilter == "recent" -> recentPaths.mapNotNull { path -> File(path).takeIf { it.exists() }?.toFileItem() }
         query.isBlank() -> items
         else -> items.filter { it.name.contains(query, true) }
     }
@@ -975,6 +981,14 @@ fun FilesScreen(app: ProFileManagerApp) {
             )
             Spacer(Modifier.height(6.dp))
 
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(selected = quickFilter == "all", onClick = { quickFilter = "all" }, label = { Text("الكل") })
+                FilterChip(selected = quickFilter == "favorites", onClick = { quickFilter = "favorites"; globalSearchMode = false; showTrash = false }, label = { Text("المفضلة ${favoritePaths.size}") })
+                FilterChip(selected = quickFilter == "recent", onClick = { quickFilter = "recent"; globalSearchMode = false; showTrash = false }, label = { Text("الأخيرة ${recentPaths.size}") })
+            }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1165,7 +1179,15 @@ fun FilesScreen(app: ProFileManagerApp) {
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             TextButton(onClick = { detailsTarget = item }) { Text("تفاصيل") }
-                            TextButton(onClick = { openFileExternally(context, item.path) }) { Text("فتح") }
+                            TextButton(onClick = {
+                                recentPaths = (listOf(item.path) + recentPaths.filterNot { it == item.path }).take(100)
+                                quickPrefs.edit().putStringSet("recent", recentPaths.toSet()).apply()
+                                openFileExternally(context, item.path)
+                            }) { Text("فتح") }
+                            TextButton(onClick = {
+                                favoritePaths = if (item.path in favoritePaths) favoritePaths - item.path else favoritePaths + item.path
+                                quickPrefs.edit().putStringSet("favorites", favoritePaths).apply()
+                            }) { Text(if (item.path in favoritePaths) "إزالة من المفضلة" else "إضافة للمفضلة") }
                             TextButton(onClick = {
                                 scope.launch {
                                     if (item.extension == "zip") {
