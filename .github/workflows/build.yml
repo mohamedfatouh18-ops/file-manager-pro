@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     paths:
+      - "project.txt"
       - "source/**"
       - "build.py"
       - ".github/workflows/build.yml"
