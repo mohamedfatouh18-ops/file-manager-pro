@@ -2246,7 +2246,9 @@ data class PaneActions(
     val moveSelectionToTrash: () -> Unit,
     val applyFilter: (CollectionFilter) -> Unit,
     val currentFilter: () -> CollectionFilter,
-    val toggleSearch: () -> Unit
+    val toggleSearch: () -> Unit,
+    /** One step back inside the pane. Returns true when it handled the press. */
+    val onBack: () -> Boolean
 )
 
 /** State shared between the app bar, the drawer and the file panes. */
@@ -2577,7 +2579,31 @@ private fun FilePane(
         },
         applyFilter = { filter -> onCollectionChange(filter) },
         currentFilter = { collection },
-        toggleSearch = { showSearch = !showSearch }
+        toggleSearch = { showSearch = !showSearch },
+        onBack = {
+            when {
+                showSearch -> {
+                    showSearch = false
+                    query = ""
+                    true
+                }
+                selected.isNotEmpty() -> {
+                    selected = emptySet()
+                    true
+                }
+                showTrash -> {
+                    showTrash = false
+                    true
+                }
+                currentPath != rootPath -> {
+                    val parent = repo.parentPath(currentPath)
+                    currentPath = parent ?: rootPath
+                    selected = emptySet()
+                    true
+                }
+                else -> false
+            }
+        }
     )
 
     LaunchedEffect(Unit) { bridge.actions = actions }
@@ -4326,11 +4352,13 @@ fun SettingsScreen(app: ProFileManagerApp) {
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package com.example.profilemanager
 
+import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -4507,6 +4535,19 @@ fun AppRoot() {
     var bookmarksExpanded by remember { mutableStateOf(true) }
     var collectionsExpanded by remember { mutableStateOf(true) }
     var toolboxExpanded by remember { mutableStateOf(true) }
+
+    val activity = context as? Activity
+
+    // Back walks up one step: drawer, then nested screen, then the file pane
+    // (search, selection, trash, parent folder), and only exits at the root.
+    BackHandler {
+        when {
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            screen != StartScreen.FILES -> screen = StartScreen.FILES
+            bridge.actions?.onBack?.invoke() == true -> Unit
+            else -> activity?.finish()
+        }
+    }
 
     val stat = remember { runCatching { StatFs(rootPath) }.getOrNull() }
     val totalBytes = stat?.totalBytes ?: 0L
