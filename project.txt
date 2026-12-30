@@ -44,6 +44,9 @@ coreKtx = "1.15.0"
 activityCompose = "1.9.3"
 coroutines = "1.8.1"
 work = "2.9.1"
+junrar = "7.5.5"
+commonsCompress = "1.26.2"
+xz = "1.9"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -56,6 +59,9 @@ androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
 androidx-compose-icons = { module = "androidx.compose.material:material-icons-extended" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 androidx-work-runtime = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
+junrar = { module = "com.github.junrar:junrar", version.ref = "junrar" }
+commons-compress = { module = "org.apache.commons:commons-compress", version.ref = "commonsCompress" }
+xz = { module = "org.tukaani:xz", version.ref = "xz" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
@@ -137,6 +143,9 @@ dependencies {
     implementation(libs.androidx.compose.icons)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.work.runtime)
+    implementation(libs.junrar)
+    implementation(libs.commons.compress)
+    implementation(libs.xz)
     implementation("androidx.documentfile:documentfile:1.0.1")
     testImplementation("junit:junit:4.13.2")
 }
@@ -149,6 +158,7 @@ dependencies {
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
@@ -375,6 +385,7 @@ enum class StartScreen(val label: String) {
     STORAGE("وحدات التخزين"),
     ANALYSIS("تحليل التخزين"),
     VAULT("الخزنة الآمنة"),
+    APP_BACKUP("نسخ التطبيقات"),
     SETTINGS("الإعدادات")
 }
 
@@ -527,7 +538,9 @@ data class Settings(
     val startScreen: StartScreen = StartScreen.FILES,
     val defaultFolder: String = "",
     val confirmPermanentDelete: Boolean = true,
-    val dualPane: Boolean = false
+    val dualPane: Boolean = false,
+    /** Days to keep extracted app backups; 0 means keep them forever. */
+    val backupRetentionDays: Int = 0
 )
 
 class SettingsRepository(context: Context) {
@@ -556,7 +569,8 @@ class SettingsRepository(context: Context) {
             startScreen = enumOf(prefs.getString(KEY_START, null), defaults.startScreen),
             defaultFolder = prefs.getString(KEY_DEFAULT_FOLDER, null).orEmpty(),
             confirmPermanentDelete = prefs.getBoolean(KEY_CONFIRM_DELETE, defaults.confirmPermanentDelete),
-            dualPane = prefs.getBoolean(KEY_DUAL_PANE, defaults.dualPane)
+            dualPane = prefs.getBoolean(KEY_DUAL_PANE, defaults.dualPane),
+            backupRetentionDays = prefs.getInt(KEY_BACKUP_RETENTION, defaults.backupRetentionDays)
         )
     }
 
@@ -582,6 +596,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_DEFAULT_FOLDER, next.defaultFolder)
             .putBoolean(KEY_CONFIRM_DELETE, next.confirmPermanentDelete)
             .putBoolean(KEY_DUAL_PANE, next.dualPane)
+            .putInt(KEY_BACKUP_RETENTION, next.backupRetentionDays)
             .apply()
     }
 
@@ -601,6 +616,7 @@ class SettingsRepository(context: Context) {
         const val KEY_DEFAULT_FOLDER = "default_folder"
         const val KEY_CONFIRM_DELETE = "confirm_delete"
         const val KEY_DUAL_PANE = "dual_pane"
+        const val KEY_BACKUP_RETENTION = "backup_retention"
     }
 }
 ```
@@ -1117,6 +1133,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import android.os.Build
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
@@ -1141,7 +1159,8 @@ sealed class ArchiveOutcome {
  */
 class ArchiveManager(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
-    private val maxUncompressedBytes: Long = DEFAULT_MAX_UNCOMPRESSED_BYTES
+    private val maxUncompressedBytes: Long = DEFAULT_MAX_UNCOMPRESSED_BYTES,
+    private val sdkInt: Int = Build.VERSION.SDK_INT
 ) {
     companion object {
         const val DEFAULT_MAX_ENTRIES = 10_000
@@ -1299,6 +1318,171 @@ class ArchiveManager(
         }
     }
 
+    /** Extracts any archive this app can read: zip, rar and 7z. */
+    fun extractArchiveDetailed(
+        archive: File,
+        destDir: File,
+        onProgress: ((Int) -> Unit)? = null
+    ): ArchiveOutcome = when (archive.extension.lowercase(Locale.US)) {
+        "zip" -> extractZipDetailed(archive, destDir, onProgress)
+        "rar" -> extractRarDetailed(archive, destDir, onProgress)
+        "7z" -> extract7zDetailed(archive, destDir, onProgress)
+        else -> ArchiveOutcome.Refused("هذه الصيغة غير مدعومة للفك داخل التطبيق")
+    }
+
+    /** Entry names of any supported archive, for the contents sheet. */
+    fun listArchiveEntries(archive: File): List<String> = when (archive.extension.lowercase(Locale.US)) {
+        "zip" -> listZipEntries(archive)
+        "rar" -> listRarEntries(archive)
+        "7z" -> list7zEntries(archive)
+        else -> emptyList()
+    }
+
+    fun listRarEntries(rarFile: File): List<String> = runCatching {
+        com.github.junrar.Archive(rarFile).use { archive ->
+            archive.fileHeaders.map { "${it.fileName} (${formatBytes(it.fullUnpackSize)})" }
+        }
+    }.getOrDefault(emptyList())
+
+    fun list7zEntries(sevenZipFile: File): List<String> = runCatching {
+        org.apache.commons.compress.archivers.sevenz.SevenZFile(sevenZipFile).use { seven ->
+            val out = mutableListOf<String>()
+            var entry = seven.nextEntry
+            while (entry != null) {
+                out.add("${entry.name} (${formatBytes(entry.size)})")
+                entry = seven.nextEntry
+            }
+            out
+        }
+    }.getOrDefault(emptyList())
+
+    /**
+     * RAR extraction through junrar. Same rules as zip: no path escape, an entry
+     * cap, a size cap, and everything written is removed if the extraction stops.
+     */
+    private fun extractRarDetailed(
+        rarFile: File,
+        destDir: File,
+        onProgress: ((Int) -> Unit)?
+    ): ArchiveOutcome {
+        if (sdkInt < Build.VERSION_CODES.O) {
+            return ArchiveOutcome.Refused("فك ضغط RAR يحتاج أندرويد 8 أو أحدث على هذا الجهاز")
+        }
+        val writtenFiles = mutableListOf<File>()
+        val createdDirs = mutableListOf<File>()
+        return try {
+            destDir.mkdirs()
+            val root = destDir.canonicalFile
+            val rootPrefix = root.path + File.separator
+            var count = 0
+            var total = 0L
+            com.github.junrar.Archive(rarFile).use { archive ->
+                val headers = archive.fileHeaders
+                if (headers.size > maxEntries) {
+                    throw ArchiveRefused("عدد الملفات داخل الأرشيف أكبر من الحد المسموح ($maxEntries)")
+                }
+                for (header in headers) {
+                    val name = header.fileName.replace('\\', '/')
+                    val outFile = File(root, name).canonicalFile
+                    if (outFile != root && !outFile.path.startsWith(rootPrefix)) {
+                        throw ArchiveRefused("الأرشيف يحتوي على مسار غير آمن وتم رفضه")
+                    }
+                    if (header.isDirectory) {
+                        if (outFile.mkdirs()) createdDirs.add(outFile)
+                        continue
+                    }
+                    outFile.parentFile?.let { parent -> if (parent.mkdirs()) createdDirs.add(parent) }
+                    if (header.fullUnpackSize > 0) {
+                        total += header.fullUnpackSize
+                        if (total > maxUncompressedBytes) {
+                            throw ArchiveRefused("حجم المحتوى بعد فك الضغط أكبر من الحد المسموح")
+                        }
+                    }
+                    writtenFiles.add(outFile)
+                    FileOutputStream(outFile).use { output -> archive.extractFile(header, output) }
+                    count++
+                    if (count % PROGRESS_EVERY == 0) onProgress?.invoke(count)
+                }
+            }
+            onProgress?.invoke(count)
+            ArchiveOutcome.Success(count)
+        } catch (refused: ArchiveRefused) {
+            cleanUp(writtenFiles, createdDirs)
+            ArchiveOutcome.Refused(refused.message ?: "تعذر فك الضغط")
+        } catch (_: Exception) {
+            cleanUp(writtenFiles, createdDirs)
+            ArchiveOutcome.Refused("تعذر فك ضغط RAR، قد يكون الملف تالفًا أو محميًا بكلمة مرور")
+        }
+    }
+
+    /**
+     * 7z extraction through Apache Commons Compress. The stream is written out
+     * chunk by chunk so a decompression bomb hits the size cap instead of the
+     * phone's memory.
+     */
+    private fun extract7zDetailed(
+        sevenZipFile: File,
+        destDir: File,
+        onProgress: ((Int) -> Unit)?
+    ): ArchiveOutcome {
+        if (sdkInt < Build.VERSION_CODES.O) {
+            return ArchiveOutcome.Refused("فك ضغط 7z يحتاج أندرويد 8 أو أحدث على هذا الجهاز")
+        }
+        val writtenFiles = mutableListOf<File>()
+        val createdDirs = mutableListOf<File>()
+        return try {
+            destDir.mkdirs()
+            val root = destDir.canonicalFile
+            val rootPrefix = root.path + File.separator
+            var count = 0
+            var entries = 0
+            var total = 0L
+            org.apache.commons.compress.archivers.sevenz.SevenZFile(sevenZipFile).use { seven ->
+                var entry = seven.nextEntry
+                while (entry != null) {
+                    entries++
+                    if (entries > maxEntries) {
+                        throw ArchiveRefused("عدد الملفات داخل الأرشيف أكبر من الحد المسموح ($maxEntries)")
+                    }
+                    val name = entry.name.replace('\\', '/')
+                    val outFile = File(root, name).canonicalFile
+                    if (outFile != root && !outFile.path.startsWith(rootPrefix)) {
+                        throw ArchiveRefused("الأرشيف يحتوي على مسار غير آمن وتم رفضه")
+                    }
+                    if (entry.isDirectory) {
+                        if (outFile.mkdirs()) createdDirs.add(outFile)
+                    } else {
+                        outFile.parentFile?.let { parent -> if (parent.mkdirs()) createdDirs.add(parent) }
+                        writtenFiles.add(outFile)
+                        FileOutputStream(outFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = seven.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                if (total > maxUncompressedBytes) {
+                                    throw ArchiveRefused("حجم المحتوى بعد فك الضغط أكبر من الحد المسموح")
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                        count++
+                        if (count % PROGRESS_EVERY == 0) onProgress?.invoke(count)
+                    }
+                    entry = seven.nextEntry
+                }
+            }
+            onProgress?.invoke(count)
+            ArchiveOutcome.Success(count)
+        } catch (refused: ArchiveRefused) {
+            cleanUp(writtenFiles, createdDirs)
+            ArchiveOutcome.Refused(refused.message ?: "تعذر فك الضغط")
+        } catch (_: Exception) {
+            cleanUp(writtenFiles, createdDirs)
+            ArchiveOutcome.Refused("تعذر فك ضغط 7z، قد يكون الملف تالفًا أو محميًا بكلمة مرور")
+        }
+    }
+
     fun listZipEntries(zipFile: File): List<String> {
         val out = mutableListOf<String>()
         runCatching {
@@ -1367,7 +1551,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class FileEngineRepository(private val context: Context) {
-    private fun isSafeName(name: String): Boolean {
+    fun isSafeName(name: String): Boolean {
         val value = name.trim()
         return value.isNotEmpty() && value != "." && value != ".." &&
             '/' !in value && '\\' !in value && '\u0000' !in value
@@ -2155,6 +2339,7 @@ import com.example.profilemanager.data.PHOTO_EXTENSIONS
 import com.example.profilemanager.data.Settings
 import com.example.profilemanager.data.VIDEO_EXTENSIONS
 import java.io.File
+import java.util.Locale
 
 fun checkStoragePermission(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -2200,6 +2385,57 @@ fun openFileExternally(context: Context, path: String) {
         toast(context, "لا يوجد تطبيق لفتح هذا الملف")
     }
 }
+
+/** What a tap on a file should do, decided from the name first and the mime type after. */
+enum class MediaKind { IMAGE, VIDEO, AUDIO, PDF, DOCX, DOC_LEGACY, TEXT, ARCHIVE, APK, OTHER }
+
+private val AUDIO_EXTENSIONS = setOf(
+    "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma", "amr", "3ga", "mka", "mid", "midi"
+)
+val TEXT_EXTENSIONS = setOf(
+    "txt", "md", "markdown", "json", "xml", "log", "csv", "tsv", "ini", "properties", "cfg", "conf",
+    "kt", "kts", "java", "py", "js", "ts", "html", "htm", "css", "gradle", "yml", "yaml", "sh",
+    "bat", "sql", "toml", "pro", "gitignore", "srt", "vtt"
+)
+private val READABLE_ARCHIVES = setOf("zip", "rar", "7z")
+private val UNREADABLE_ARCHIVES = setOf("tar", "gz", "tgz", "bz2", "xz", "zst")
+
+fun mediaKindOf(context: Context, item: FileItem): MediaKind {
+    if (item.isDirectory) return MediaKind.OTHER
+    val ext = item.extension.lowercase(Locale.US)
+    when (ext) {
+        "pdf" -> return MediaKind.PDF
+        "docx" -> return MediaKind.DOCX
+        "doc" -> return MediaKind.DOC_LEGACY
+        "apk" -> return MediaKind.APK
+    }
+    if (ext in PHOTO_EXTENSIONS) return MediaKind.IMAGE
+    if (ext in VIDEO_EXTENSIONS) return MediaKind.VIDEO
+    if (ext in AUDIO_EXTENSIONS) return MediaKind.AUDIO
+    if (ext in TEXT_EXTENSIONS) return MediaKind.TEXT
+    if (ext in READABLE_ARCHIVES) return MediaKind.ARCHIVE
+    // The name said nothing useful: ask the system what this file is.
+    val mime = runCatching { MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) }.getOrNull()
+        ?: runCatching { context.contentResolver.getType(Uri.fromFile(File(item.path))) }.getOrNull()
+        ?: return MediaKind.OTHER
+    return when {
+        mime.startsWith("image/") -> MediaKind.IMAGE
+        mime.startsWith("video/") -> MediaKind.VIDEO
+        mime.startsWith("audio/") -> MediaKind.AUDIO
+        mime.startsWith("text/") -> MediaKind.TEXT
+        mime == "application/json" || mime == "application/xml" -> MediaKind.TEXT
+        mime == "application/pdf" -> MediaKind.PDF
+        mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> MediaKind.DOCX
+        mime == "application/msword" -> MediaKind.DOC_LEGACY
+        mime == "application/zip" || mime == "application/x-zip-compressed" -> MediaKind.ARCHIVE
+        mime == "application/vnd.android.package-archive" -> MediaKind.APK
+        else -> MediaKind.OTHER
+    }
+}
+
+/** True for archive types this app cannot read; those are handed to another app. */
+fun isUnreadableArchive(item: FileItem): Boolean =
+    !item.isDirectory && item.extension.lowercase(Locale.US) in UNREADABLE_ARCHIVES
 
 /** Shares files through the app's FileProvider. */
 fun shareFile(context: Context, paths: List<String>) {
@@ -2569,6 +2805,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -2578,6 +2815,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -2602,9 +2840,12 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -2628,8 +2869,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.profilemanager.ProFileManagerApp
@@ -2661,7 +2904,8 @@ enum class CreateKind { FOLDER, TEXT_FILE }
 private data class PendingTransfer(
     val paths: List<String>,
     val destDir: String,
-    val move: Boolean
+    val move: Boolean,
+    val fromClipboard: Boolean = false
 )
 
 /**
@@ -2720,6 +2964,13 @@ fun FilesScreen(
         clipboardIsCut = cut
     }
 
+    // Clearing the clipboard is the honest end of a paste: the bar disappears and
+    // the files are no longer waiting to be pasted somewhere else.
+    val clearClipboard: () -> Unit = {
+        clipboardPaths = emptyList()
+        clipboardIsCut = false
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wideScreen = maxWidth >= 600.dp
         val showDual = wideScreen || isDualPane
@@ -2737,6 +2988,7 @@ fun FilesScreen(
                         clipboardPaths = clipboardPaths,
                         clipboardIsCut = clipboardIsCut,
                         onCopy = onCopy,
+                        onClearClipboard = clearClipboard,
                         collection = collection,
                         onCollectionChange = onCollectionChange,
                         bridge = bridge,
@@ -2752,6 +3004,7 @@ fun FilesScreen(
                         clipboardPaths = clipboardPaths,
                         clipboardIsCut = clipboardIsCut,
                         onCopy = onCopy,
+                        onClearClipboard = clearClipboard,
                         collection = collection,
                         onCollectionChange = onCollectionChange,
                         bridge = bridge,
@@ -2769,6 +3022,7 @@ fun FilesScreen(
                         clipboardPaths = clipboardPaths,
                         clipboardIsCut = clipboardIsCut,
                         onCopy = onCopy,
+                        onClearClipboard = clearClipboard,
                         collection = collection,
                         onCollectionChange = onCollectionChange,
                         bridge = bridge,
@@ -2784,6 +3038,7 @@ fun FilesScreen(
                         clipboardPaths = clipboardPaths,
                         clipboardIsCut = clipboardIsCut,
                         onCopy = onCopy,
+                        onClearClipboard = clearClipboard,
                         collection = collection,
                         onCollectionChange = onCollectionChange,
                         bridge = bridge,
@@ -2801,6 +3056,7 @@ fun FilesScreen(
                 clipboardPaths = clipboardPaths,
                 clipboardIsCut = clipboardIsCut,
                 onCopy = onCopy,
+                onClearClipboard = clearClipboard,
                 collection = collection,
                 onCollectionChange = onCollectionChange,
                 bridge = bridge,
@@ -2820,6 +3076,7 @@ private fun FilePane(
     clipboardPaths: List<String>,
     clipboardIsCut: Boolean,
     onCopy: (List<String>, Boolean) -> Unit,
+    onClearClipboard: () -> Unit,
     collection: CollectionFilter,
     onCollectionChange: (CollectionFilter) -> Unit,
     bridge: FilesBridge,
@@ -2851,6 +3108,16 @@ private fun FilePane(
     var viewerImages by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var viewerIndex by remember { mutableStateOf(-1) }
     var playerItem by remember { mutableStateOf<FileItem?>(null) }
+    var pdfItem by remember { mutableStateOf<FileItem?>(null) }
+    var audioTracks by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var audioIndex by remember { mutableStateOf(-1) }
+    var docItem by remember { mutableStateOf<FileItem?>(null) }
+    var legacyDocItem by remember { mutableStateOf<FileItem?>(null) }
+    var textItem by remember { mutableStateOf<FileItem?>(null) }
+    var batchRenameOpen by remember { mutableStateOf(false) }
+    var archiveMenuTarget by remember { mutableStateOf<FileItem?>(null) }
+    var archiveEntries by remember { mutableStateOf<List<String>?>(null) }
+    var archiveEntriesTitle by remember { mutableStateOf("") }
     var rowMenuTarget by remember { mutableStateOf<FileItem?>(null) }
     var archiveBusy by remember { mutableStateOf<String?>(null) }
     var transferLabel by remember { mutableStateOf<String?>(null) }
@@ -3003,38 +3270,51 @@ private fun FilePane(
         paths: List<String>,
         destDir: String,
         move: Boolean,
-        policy: FileEngineRepository.ConflictPolicy
+        policy: FileEngineRepository.ConflictPolicy,
+        fromClipboard: Boolean = false
     ) {
         if (paths.isEmpty() || transferLabel != null) return
         transferTotal = paths.size
         transferDone = 0
         transferLabel = if (move) "جاري النقل" else "جاري النسخ"
         transferJob = scope.launch {
-            val result = app.fileEngineRepository.transfer(paths, destDir, move, policy) { done, total ->
-                transferDone = done
-                transferTotal = total
+            val result = try {
+                app.fileEngineRepository.transfer(paths, destDir, move, policy) { done, total ->
+                    transferDone = done
+                    transferTotal = total
+                }
+            } catch (cancelled: Throwable) {
+                Result.failure(cancelled)
             }
             val doneCount = transferDone
             transferLabel = null
             transferJob = null
-            statusMsg = when {
-                result.isFailure -> "توقف النقل بعد $doneCount من ${paths.size} عنصر"
-                else -> {
-                    val moved = result.getOrDefault(0)
-                    if (move) "تم نقل $moved عنصر" else "تم نسخ $moved عنصر"
+            if (result.isFailure) {
+                // The clipboard stays as it was so he does not have to select the files again.
+                statusMsg = if (fromClipboard) {
+                    "لم يكتمل اللصق بعد $doneCount من ${paths.size}، والعناصر ما زالت في الحافظة"
+                } else {
+                    "توقف النقل بعد $doneCount من ${paths.size} عنصر"
+                }
+            } else {
+                val moved = result.getOrDefault(0)
+                statusMsg = if (move) "تم نقل $moved عنصر" else "تم نسخ $moved عنصر"
+                if (fromClipboard) {
+                    onClearClipboard()
+                    statusMsg = "$statusMsg، وأُفرغت الحافظة"
                 }
             }
-            scope.launch { refresh() }
+            refresh()
         }
     }
 
-    fun askTransfer(paths: List<String>, destDir: String, move: Boolean) {
+    fun askTransfer(paths: List<String>, destDir: String, move: Boolean, fromClipboard: Boolean = false) {
         if (paths.isEmpty() || transferLabel != null) return
         val hasConflict = paths.any { File(destDir, File(it).name).exists() }
         if (hasConflict) {
-            pendingTransfer = PendingTransfer(paths, destDir, move)
+            pendingTransfer = PendingTransfer(paths, destDir, move, fromClipboard)
         } else {
-            startTransfer(paths, destDir, move, FileEngineRepository.ConflictPolicy.KEEP_BOTH)
+            startTransfer(paths, destDir, move, FileEngineRepository.ConflictPolicy.KEEP_BOTH, fromClipboard)
         }
     }
 
@@ -3058,7 +3338,7 @@ private fun FilePane(
         },
         refresh = { scope.launch { refresh() } },
         hasClipboard = { clipboardPaths.isNotEmpty() },
-        pasteHere = { askTransfer(clipboardPaths, currentPath, clipboardIsCut) },
+        pasteHere = { askTransfer(clipboardPaths, currentPath, clipboardIsCut, fromClipboard = true) },
         createFolder = { createIn = currentPath; showCreateFolder = true },
         createTextFile = { createIn = currentPath; showCreateFile = true },
         openTrash = {
@@ -3094,6 +3374,39 @@ private fun FilePane(
                 }
                 playerItem != null -> {
                     playerItem = null
+                    true
+                }
+                pdfItem != null -> {
+                    pdfItem = null
+                    true
+                }
+                audioIndex >= 0 -> {
+                    audioIndex = -1
+                    audioTracks = emptyList()
+                    true
+                }
+                docItem != null -> {
+                    docItem = null
+                    true
+                }
+                legacyDocItem != null -> {
+                    legacyDocItem = null
+                    true
+                }
+                textItem != null -> {
+                    textItem = null
+                    true
+                }
+                batchRenameOpen -> {
+                    batchRenameOpen = false
+                    true
+                }
+                archiveEntries != null -> {
+                    archiveEntries = null
+                    true
+                }
+                archiveMenuTarget != null -> {
+                    archiveMenuTarget = null
                     true
                 }
                 rowMenuTarget != null -> {
@@ -3160,7 +3473,7 @@ private fun FilePane(
 
     fun extractArchive(item: FileItem) {
         if (archiveBusy != null) return
-        val baseName = item.name.removeSuffix(".zip")
+        val baseName = item.name.substringBeforeLast('.')
         var target = File(currentPath, baseName)
         var index = 1
         while (target.exists()) {
@@ -3171,7 +3484,7 @@ private fun FilePane(
             archiveBusy = "جاري فك الضغط"
             archiveCount = 0
             val outcome = withContext(Dispatchers.IO) {
-                app.archiveManager.extractZipDetailed(File(item.path), target) { done -> archiveCount = done }
+                app.archiveManager.extractArchiveDetailed(File(item.path), target) { done -> archiveCount = done }
             }
             archiveBusy = null
             statusMsg = when (outcome) {
@@ -3194,19 +3507,32 @@ private fun FilePane(
             }
         } else if (selected.isNotEmpty()) {
             selected = if (item.path in selected) selected - item.path else selected + item.path
-        } else if (item.extension in PHOTO_EXTENSIONS) {
-            val photos = visibleItems.value.filter { it.extension in PHOTO_EXTENSIONS }
-            val index = photos.indexOfFirst { it.path == item.path }
-            viewerImages = if (photos.isEmpty()) listOf(item) else photos
-            viewerIndex = if (index >= 0) index else 0
-        } else if (item.extension in VIDEO_EXTENSIONS) {
-            playerItem = item
-        } else if (item.extension == "zip") {
-            extractArchive(item)
-        } else if (item.extension == "apk") {
-            installTarget = item
-        } else {
-            openFileExternally(context, item.path)
+        } else when (mediaKindOf(context, item)) {
+            MediaKind.IMAGE -> {
+                val photos = visibleItems.value.filter { mediaKindOf(context, it) == MediaKind.IMAGE }
+                val index = photos.indexOfFirst { it.path == item.path }
+                viewerImages = if (photos.isEmpty()) listOf(item) else photos
+                viewerIndex = if (index >= 0) index else 0
+            }
+            MediaKind.VIDEO -> playerItem = item
+            MediaKind.AUDIO -> {
+                val songs = visibleItems.value.filter { mediaKindOf(context, it) == MediaKind.AUDIO }
+                val at = songs.indexOfFirst { it.path == item.path }
+                audioTracks = if (songs.isEmpty()) listOf(item) else songs
+                audioIndex = if (at >= 0) at else 0
+            }
+            MediaKind.PDF -> pdfItem = item
+            MediaKind.DOCX -> docItem = item
+            MediaKind.DOC_LEGACY -> legacyDocItem = item
+            MediaKind.TEXT -> textItem = item
+            MediaKind.ARCHIVE -> archiveMenuTarget = item
+            MediaKind.APK -> installTarget = item
+            MediaKind.OTHER -> {
+                if (isUnreadableArchive(item)) {
+                    statusMsg = "${item.extension.uppercase(Locale.US)} لا يمكن فك ضغطه داخل التطبيق، سيُفتح بتطبيق آخر"
+                }
+                openFileExternally(context, item.path)
+            }
         }
     }
 
@@ -3267,6 +3593,13 @@ private fun FilePane(
                     TextButton(onClick = { actions.pasteHere() }) {
                         Text(if (clipboardIsCut) "نقل هنا" else "لصق هنا")
                     }
+                    IconButton(onClick = { onClearClipboard() }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "إفراغ الحافظة",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -3306,6 +3639,7 @@ private fun FilePane(
                     if (only != null && !only.isDirectory) openFileExternally(context, only.path)
                 },
                 onShare = { shareFile(context, selected.toList()) },
+                onBatchRename = { batchRenameOpen = true },
                 onRename = { renameTarget = visibleItems.value.firstOrNull { it.path in selected } },
                 onDetails = { detailsTarget = visibleItems.value.firstOrNull { it.path in selected } }
             )
@@ -3604,15 +3938,15 @@ private fun FilePane(
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = {
                         pendingTransfer = null
-                        startTransfer(pending.paths, pending.destDir, pending.move, FileEngineRepository.ConflictPolicy.REPLACE)
+                        startTransfer(pending.paths, pending.destDir, pending.move, FileEngineRepository.ConflictPolicy.REPLACE, pending.fromClipboard)
                     }) { Text("استبدال") }
                     TextButton(onClick = {
                         pendingTransfer = null
-                        startTransfer(pending.paths, pending.destDir, pending.move, FileEngineRepository.ConflictPolicy.KEEP_BOTH)
+                        startTransfer(pending.paths, pending.destDir, pending.move, FileEngineRepository.ConflictPolicy.KEEP_BOTH, pending.fromClipboard)
                     }) { Text("الاحتفاظ بالاثنين") }
                     TextButton(onClick = {
                         pendingTransfer = null
-                        startTransfer(pending.paths, pending.destDir, pending.move, FileEngineRepository.ConflictPolicy.SKIP)
+                        startTransfer(pending.paths, pending.destDir, pending.move, FileEngineRepository.ConflictPolicy.SKIP, pending.fromClipboard)
                     }) { Text("تخطي المتعارض") }
                 }
             },
@@ -3656,9 +3990,126 @@ private fun FilePane(
         VideoPlayerDialog(item = media, onClose = { playerItem = null })
     }
 
+    if (audioIndex >= 0 && audioTracks.isNotEmpty()) {
+        AudioPlayerDialog(
+            tracks = audioTracks,
+            startIndex = audioIndex,
+            folderLabel = currentPath,
+            onClose = {
+                audioIndex = -1
+                audioTracks = emptyList()
+            }
+        )
+    }
+
+    textItem?.let { text ->
+        TextViewerDialog(item = text, onClose = { textItem = null })
+    }
+
+    if (batchRenameOpen) {
+        BatchRenameDialog(
+            items = visibleItems.value.filter { it.path in selected },
+            repo = repo,
+            onDismiss = { batchRenameOpen = false },
+            onFinished = { message ->
+                statusMsg = message
+                selected = emptySet()
+                scope.launch { refresh() }
+            }
+        )
+    }
+
+    pdfItem?.let { pdf ->
+        PdfViewerDialog(item = pdf, onClose = { pdfItem = null })
+    }
+
+    docItem?.let { doc ->
+        DocxReaderDialog(item = doc, onClose = { docItem = null })
+    }
+
+    legacyDocItem?.let { doc ->
+        AlertDialog(
+            onDismissRequest = { legacyDocItem = null },
+            title = { Text(doc.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = { Text("ملفات Word القديمة بصيغة .doc ليست حزمة مضغوطة، فلا يمكن قراءتها داخل التطبيق. يمكن فتحها بتطبيق آخر.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    legacyDocItem = null
+                    openFileExternally(context, doc.path)
+                }) { Text("فتح بتطبيق آخر") }
+            },
+            dismissButton = { TextButton(onClick = { legacyDocItem = null }) { Text("إلغاء") } }
+        )
+    }
+
+    archiveMenuTarget?.let { archive ->
+        AlertDialog(
+            onDismissRequest = { archiveMenuTarget = null },
+            title = { Text(archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    Text("أرشيف ${archive.extension.uppercase(Locale.US)}. اختر ما تريد فعله به.")
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = {
+                        archiveMenuTarget = null
+                        extractArchive(archive)
+                    }) { Text("فك الضغط هنا") }
+                    TextButton(onClick = {
+                        archiveMenuTarget = null
+                        archiveEntriesTitle = archive.name
+                        scope.launch {
+                            archiveEntries = withContext(Dispatchers.IO) {
+                                app.archiveManager.listArchiveEntries(File(archive.path))
+                            }
+                        }
+                    }) { Text("عرض المحتويات") }
+                    TextButton(onClick = {
+                        archiveMenuTarget = null
+                        shareFile(context, listOf(archive.path))
+                    }) { Text("مشاركة") }
+                    TextButton(onClick = {
+                        archiveMenuTarget = null
+                        openFileExternally(context, archive.path)
+                    }) { Text("فتح بتطبيق آخر") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { archiveMenuTarget = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    archiveEntries?.let { entries ->
+        AlertDialog(
+            onDismissRequest = { archiveEntries = null },
+            title = { Text(archiveEntriesTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                if (entries.isEmpty()) {
+                    Text("الأرشيف فارغ أو تعذرت قراءته")
+                } else {
+                    Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        entries.forEach { entry ->
+                            Text(
+                                entry,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { archiveEntries = null }) { Text("إغلاق") } }
+        )
+    }
+
     rowMenuTarget?.let { target ->
         val isMedia = !target.isDirectory &&
-            (target.extension in PHOTO_EXTENSIONS || target.extension in VIDEO_EXTENSIONS)
+            mediaKindOf(context, target) in setOf(
+                MediaKind.IMAGE, MediaKind.VIDEO, MediaKind.AUDIO,
+                MediaKind.PDF, MediaKind.DOCX, MediaKind.TEXT, MediaKind.ARCHIVE
+            )
         AlertDialog(
             onDismissRequest = { rowMenuTarget = null },
             title = { Text(target.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -3718,11 +4169,20 @@ private fun FilePane(
                             installTarget = target
                         }) { Text("تثبيت التطبيق") }
                     }
-                    if (target.extension == "zip" && !target.isDirectory) {
+                    if (mediaKindOf(context, target) == MediaKind.ARCHIVE) {
                         TextButton(onClick = {
                             rowMenuTarget = null
                             extractArchive(target)
                         }) { Text("فك الضغط هنا") }
+                        TextButton(onClick = {
+                            rowMenuTarget = null
+                            archiveEntriesTitle = target.name
+                            scope.launch {
+                                archiveEntries = withContext(Dispatchers.IO) {
+                                    app.archiveManager.listArchiveEntries(File(target.path))
+                                }
+                            }
+                        }) { Text("عرض المحتويات") }
                     }
                     TextButton(onClick = {
                         rowMenuTarget = null
@@ -3877,41 +4337,116 @@ private fun SelectionBar(
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onRename: () -> Unit,
+    onBatchRename: () -> Unit,
     onDetails: () -> Unit
 ) {
+    var more by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().height(48.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onClear) {
-                Icon(Icons.Default.Close, contentDescription = "إلغاء التحديد")
+            IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "إلغاء التحديد", modifier = Modifier.size(16.dp))
             }
-            Text("$count محدد", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(end = 8.dp))
-            if (!showTrash) {
-                IconButton(onClick = onCopy) { Icon(Icons.Default.ContentCopy, contentDescription = "نسخ") }
-                IconButton(onClick = onCut) { Icon(Icons.Default.ContentCut, contentDescription = "نقل") }
-                IconButton(onClick = onTrash) { Icon(Icons.Default.Delete, contentDescription = "نقل للسلة") }
-                IconButton(onClick = onVault) { Icon(Icons.Default.Lock, contentDescription = "نقل إلى الخزنة") }
-                IconButton(onClick = onCompress) { Icon(Icons.Default.FolderZip, contentDescription = "ضغط إلى ZIP") }
-                IconButton(onClick = onOpen) { Icon(Icons.Default.OpenInNew, contentDescription = "فتح") }
-                IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "مشاركة") }
-                if (count == 1) {
-                    IconButton(onClick = onRename) {
-                        Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "إعادة تسمية")
-                    }
-                    IconButton(onClick = onDetails) { Icon(Icons.Default.Info, contentDescription = "خصائص") }
-                }
-                IconButton(onClick = onDeleteForever) {
-                    Icon(Icons.Default.DeleteForever, contentDescription = "حذف نهائي", tint = MaterialTheme.colorScheme.error)
-                }
+            Text(
+                text = "$count محدد",
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
+            if (showTrash) {
+                BarAction(Icons.Default.RestoreFromTrash, "استعادة", Modifier.weight(1f), onRestore)
+                BarAction(Icons.Default.DeleteForever, "حذف نهائي", Modifier.weight(1f), onDeleteForever, tint = MaterialTheme.colorScheme.error)
+                BarAction(Icons.Default.Share, "مشاركة", Modifier.weight(1f), onShare)
             } else {
-                IconButton(onClick = onRestore) { Icon(Icons.Default.RestoreFromTrash, contentDescription = "استعادة") }
-                IconButton(onClick = onDeleteForever) {
-                    Icon(Icons.Default.DeleteForever, contentDescription = "حذف نهائي", tint = MaterialTheme.colorScheme.error)
+                BarAction(Icons.Default.Share, "مشاركة", Modifier.weight(1f), onShare)
+                BarAction(Icons.Default.OpenInNew, "فتح", Modifier.weight(1f), onOpen)
+                BarAction(Icons.Default.ContentCopy, "نسخ", Modifier.weight(1f), onCopy)
+                BarAction(Icons.Default.ContentCut, "نقل", Modifier.weight(1f), onCut)
+                BarAction(Icons.Default.Delete, "حذف", Modifier.weight(1f), onTrash)
+            }
+            Box {
+                IconButton(onClick = { more = true }, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "المزيد", modifier = Modifier.size(20.dp))
+                }
+                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                    if (showTrash) {
+                        if (count == 1) {
+                            DropdownMenuItem(
+                                text = { Text("خصائص") },
+                                leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                                onClick = { more = false; onDetails() }
+                            )
+                        }
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text("نقل إلى الخزنة") },
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            onClick = { more = false; onVault() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("ضغط إلى ZIP") },
+                            leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                            onClick = { more = false; onCompress() }
+                        )
+                        if (count > 1) {
+                            DropdownMenuItem(
+                                text = { Text("إعادة تسمية جماعية") },
+                                leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+                                onClick = { more = false; onBatchRename() }
+                            )
+                        }
+                        if (count == 1) {
+                            DropdownMenuItem(
+                                text = { Text("إعادة تسمية") },
+                                leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+                                onClick = { more = false; onRename() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("خصائص") },
+                                leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                                onClick = { more = false; onDetails() }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("حذف نهائي") },
+                            leadingIcon = { Icon(Icons.Default.DeleteForever, contentDescription = null) },
+                            onClick = { more = false; onDeleteForever() }
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+/** One action in the selection bar: the icon with its name underneath. */
+@Composable
+private fun BarAction(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    tint: Color = LocalContentColor.current
+) {
+    Column(
+        modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 1.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(17.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 8.sp,
+            lineHeight = 9.sp,
+            maxLines = 1,
+            softWrap = false,
+            color = tint
+        )
     }
 }
 
@@ -4042,6 +4577,891 @@ private fun FileTile(
 }
 ```
 
+### app/src/main/java/com/example/profilemanager/ui/AppBackupScreen.kt
+```kotlin
+package com.example.profilemanager.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings as AndroidSettings
+import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
+import com.example.profilemanager.ProFileManagerApp
+import com.example.profilemanager.data.Settings
+import com.example.profilemanager.data.formatBytes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * App backup: every launchable app on the phone, with its icon and size, and a
+ * button that writes its APK (and every split, when the app is split) into a
+ * folder the user picks. The APK is the only backup a phone without a store has,
+ * so the copy is written straight from the installed package files and nothing
+ * is downloaded.
+ */
+private data class InstalledApp(
+    val label: String,
+    val packageName: String,
+    val icon: Bitmap?,
+    val bytes: Long,
+    val splitPaths: List<String>,
+    val readable: Boolean,
+    val sourceDir: String,
+    val versionName: String?
+) {
+    val isSplit: Boolean get() = splitPaths.isNotEmpty()
+}
+
+private fun defaultBackupDir(): String =
+    File(android.os.Environment.getExternalStorageDirectory(), "Download/AppBackup").absolutePath
+
+private fun backupBaseName(app: InstalledApp): String {
+    val raw = "${app.label}_${app.packageName}" + (app.versionName?.let { "_v$it" } ?: "")
+    return raw.replace(Regex("[^\\p{L}\\p{N}._-]+"), "_").trim('_').ifEmpty { app.packageName }
+}
+
+private suspend fun loadInstalledApps(context: Context): List<InstalledApp> = withContext(Dispatchers.IO) {
+    val pm = context.packageManager
+    val intent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+    val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+    resolved
+        .mapNotNull { it.activityInfo?.applicationInfo }
+        .distinctBy { it.packageName }
+        .mapNotNull { info: ApplicationInfo ->
+            runCatching {
+                val splits = info.splitSourceDirs?.toList().orEmpty()
+                val paths = listOf(info.sourceDir) + splits
+                InstalledApp(
+                    label = pm.getApplicationLabel(info).toString(),
+                    packageName = info.packageName,
+                    icon = runCatching { pm.getApplicationIcon(info).toBitmap(96, 96) }.getOrNull(),
+                    bytes = paths.sumOf { File(it).length() },
+                    splitPaths = splits,
+                    readable = paths.all { File(it).canRead() },
+                    sourceDir = info.sourceDir,
+                    versionName = runCatching { pm.getPackageInfo(info.packageName, 0).versionName }.getOrNull()
+                )
+            }.getOrNull()
+        }
+        .sortedBy { it.label.lowercase(Locale.getDefault()) }
+}
+
+/** Writes the app's APK files into [dir]; returns how many files and how many bytes. */
+private fun writeBackup(app: InstalledApp, dir: File, onProgress: (Float) -> Unit): Pair<Int, Long>? {
+    if (!dir.exists() && !dir.mkdirs()) return null
+    if (!dir.isDirectory || !dir.canWrite()) return null
+    val sources = (listOf(app.sourceDir) + app.splitPaths).map(::File)
+    if (sources.isEmpty()) return null
+    if (sources.any { !it.isFile || !it.canRead() }) return null
+    val totalBytes = sources.sumOf { it.length() }.coerceAtLeast(1L)
+    var written = 0L
+    val base = backupBaseName(app)
+    var count = 0
+    for ((index, source) in sources.withIndex()) {
+        val name = if (index == 0) "$base.apk" else "$base-part$index-${source.name}"
+        val target = File(dir, name)
+        source.inputStream().use { input ->
+            target.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    output.write(buffer, 0, read)
+                    written += read
+                    onProgress((written.toFloat() / totalBytes).coerceIn(0f, 1f))
+                }
+            }
+        }
+        count++
+    }
+    onProgress(1f)
+    return count to written
+}
+
+@Composable
+fun AppBackupScreen(app: ProFileManagerApp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings by app.settingsRepository.settingsFlow.collectAsState(initial = Settings())
+
+    var installed by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var query by remember { mutableStateOf("") }
+    var tab by remember { mutableStateOf(0) }
+    var destination by remember { mutableStateOf(defaultBackupDir()) }
+    var backups by remember { mutableStateOf<List<File>>(emptyList()) }
+    var busyLabel by remember { mutableStateOf<String?>(null) }
+    var progress by remember { mutableStateOf(0f) }
+    var status by remember { mutableStateOf("") }
+    var showPicker by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<File?>(null) }
+    var confirmDeleteAll by remember { mutableStateOf(false) }
+    var uninstallTarget by remember { mutableStateOf<InstalledApp?>(null) }
+
+    fun refreshBackups() {
+        backups = File(destination)
+            .listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".apk", ignoreCase = true) }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
+
+    LaunchedEffect(Unit) {
+        installed = loadInstalledApps(context)
+        loading = false
+    }
+
+    LaunchedEffect(destination) { refreshBackups() }
+
+    // Automatic cleanup runs when the screen opens and whenever the choice changes.
+    LaunchedEffect(destination, settings.backupRetentionDays, backups.size) {
+        val days = settings.backupRetentionDays
+        if (days > 0) {
+            val cutoff = System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L
+            val expired = File(destination)
+                .listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".apk", ignoreCase = true) && it.lastModified() < cutoff }
+                .orEmpty()
+            if (expired.isNotEmpty()) {
+                withContext(Dispatchers.IO) { expired.forEach { it.delete() } }
+                refreshBackups()
+                status = "حُذفت ${expired.size} نسخة أقدم من $days يومًا"
+            }
+        }
+    }
+
+    fun openAppInfo(entry: InstalledApp) {
+        val intent = Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${entry.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+            .onFailure { status = "تعذر فتح صفحة معلومات ${entry.label}" }
+    }
+
+    fun startUninstall(entry: InstalledApp) {
+        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${entry.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+            .onFailure { status = "تعذر فتح مُثبّت النظام لإزالة ${entry.label}" }
+    }
+
+    fun startBackup(target: InstalledApp) {
+        if (busyLabel != null) return
+        if (!target.readable) {
+            status = "لا يمكن قراءة ملفات ${target.label} على هذا الجهاز، فلم يُكتب ملف ناقص"
+            return
+        }
+        busyLabel = target.label
+        progress = 0f
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { writeBackup(target, File(destination)) { value -> progress = value } }.getOrNull()
+            }
+            busyLabel = null
+            progress = 0f
+            status = when {
+                result == null -> "تعذر نسخ ${target.label}. تحقق من المساحة ومن صلاحية الكتابة في المجلد."
+                result.first > 1 -> "تم حفظ ${result.first} ملفات لـ${target.label} (${formatBytes(result.second)}). التطبيق مقسّم ويحتاج كل هذه الأجزاء معًا ليُثبّت."
+                else -> "تم حفظ ${target.label} (${formatBytes(result.second)}) في ${File(destination).name}"
+            }
+            refreshBackups()
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text("مجلد النسخ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    destination,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = { showPicker = true }) { Text("تغيير") }
+        }
+
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ChoiceChips(
+                label = "",
+                options = listOf(0, 1),
+                selected = tab,
+                optionLabel = { if (it == 0) "التطبيقات (${installed.size})" else "النسخ المحفوظة (${backups.size})" },
+                onSelect = { tab = it }
+            )
+        }
+
+        if (status.isNotBlank()) {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { status = "" }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "إغلاق", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
+        busyLabel?.let { label ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Text("جاري نسخ $label", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(4.dp))
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+
+        if (tab == 0) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                placeholder = { Text("ابحث باسم التطبيق أو الحزمة") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true
+            )
+            val filtered = installed.filter {
+                query.isBlank() ||
+                    it.label.contains(query, ignoreCase = true) ||
+                    it.packageName.contains(query, ignoreCase = true)
+            }
+            if (loading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            } else {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(filtered, key = { it.packageName }) { entry ->
+                        AppRow(
+                            entry = entry,
+                            busy = busyLabel != null,
+                            onBackup = { startBackup(entry) },
+                            onAppInfo = { openAppInfo(entry) },
+                            onUninstall = { uninstallTarget = entry }
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                Text(
+                    "الاحتفاظ التلقائي",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(start = 12.dp, top = 6.dp)
+                )
+                ChoiceChips(
+                    label = "",
+                    options = listOf(0, 7, 30, 90),
+                    selected = settings.backupRetentionDays,
+                    optionLabel = { if (it == 0) "أبدًا" else "$it يوم" },
+                    onSelect = { value -> app.settingsRepository.update { it.copy(backupRetentionDays = value) } }
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "حذف النسخ لا يمس التطبيقات المثبّتة، بل ملفات APK التي كتبها هذا التطبيق فقط.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { confirmDeleteAll = true },
+                        enabled = backups.isNotEmpty() && busyLabel == null
+                    ) { Text("حذف الكل") }
+                }
+                if (backups.isEmpty()) {
+                    EmptyState("لا توجد نسخ محفوظة في هذا المجلد بعد")
+                } else {
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        items(backups, key = { it.absolutePath }) { file ->
+                            BackupRow(file = file, onDelete = { deleteTarget = file })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    uninstallTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { uninstallTarget = null },
+            title = { Text("إزالة ${target.label}") },
+            text = {
+                Text("سيُفتح مُثبّت النظام لإزالة ${target.label} (${target.packageName}). الإزالة تتم من خلال النظام، ويمكنك التراجع في نافذة النظام قبل التأكيد.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val entry = target
+                    uninstallTarget = null
+                    startUninstall(entry)
+                }) { Text("متابعة إلى النظام") }
+            },
+            dismissButton = { TextButton(onClick = { uninstallTarget = null }) { Text("إلغاء") } }
+        )
+    }
+
+    if (showPicker) {
+        FolderPickerDialog(
+            startPath = destination,
+            onPick = {
+                destination = it
+                showPicker = false
+                refreshBackups()
+            },
+            onDismiss = { showPicker = false }
+        )
+    }
+
+    deleteTarget?.let { file ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("حذف النسخة") },
+            text = {
+                Text("سيُحذف ملف ${file.name} من مجلد النسخ فقط. التطبيق المثبّت على الجهاز لن يتأثر إطلاقًا.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = file
+                    val name = target.name
+                    deleteTarget = null
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { target.delete() }
+                        status = if (ok) "حُذفت النسخة $name" else "تعذر حذف $name"
+                        refreshBackups()
+                    }
+                }) { Text("حذف الملف") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("إلغاء") } }
+        )
+    }
+
+    if (confirmDeleteAll) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteAll = false },
+            title = { Text("حذف كل النسخ") },
+            text = {
+                Text("سيُحذف ${backups.size} ملف APK من مجلد النسخ فقط. التطبيقات المثبّتة على الجهاز لن تتأثر.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val targets = backups
+                    confirmDeleteAll = false
+                    scope.launch {
+                        val removed = withContext(Dispatchers.IO) { targets.count { it.delete() } }
+                        status = "حُذفت $removed نسخة"
+                        refreshBackups()
+                    }
+                }) { Text("حذف الكل") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteAll = false }) { Text("إلغاء") } }
+        )
+    }
+}
+
+@Composable
+private fun AppRow(
+    entry: InstalledApp,
+    busy: Boolean,
+    onBackup: () -> Unit,
+    onAppInfo: () -> Unit,
+    onUninstall: () -> Unit
+) {
+    var menu by remember { mutableStateOf(false) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val icon = entry.icon
+        if (icon != null) {
+            Image(
+                bitmap = icon.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
+            )
+        } else {
+            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(40.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(entry.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                buildString {
+                    append(entry.packageName)
+                    append(" • ")
+                    append(formatBytes(entry.bytes))
+                    if (entry.isSplit) append(" • مقسّم إلى ${entry.splitPaths.size + 1} أجزاء")
+                    if (!entry.readable) append(" • غير قابل للقراءة")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        TextButton(onClick = onBackup, enabled = !busy) { Text("نسخ") }
+        Box {
+            IconButton(onClick = { menu = true }) {
+                Icon(Icons.Default.MoreVert, contentDescription = "خيارات التطبيق")
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text("معلومات التطبيق") },
+                    leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                    onClick = { menu = false; onAppInfo() }
+                )
+                DropdownMenuItem(
+                    text = { Text("إزالة التطبيق") },
+                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                    onClick = { menu = false; onUninstall() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupRow(file: File, onDelete: () -> Unit) {
+    val date = remember(file.lastModified()) {
+        SimpleDateFormat("d MMM yyyy، h:mm a", Locale("ar")).format(Date(file.lastModified()))
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${formatBytes(file.length())} • $date",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Default.Delete, contentDescription = "حذف النسخة", tint = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+/** A small directory picker, used to choose where the backups are written. */
+@Composable
+private fun FolderPickerDialog(startPath: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    var path by remember { mutableStateOf(startPath) }
+    var entries by remember { mutableStateOf<List<File>>(emptyList()) }
+    val rootPath = remember { android.os.Environment.getExternalStorageDirectory().absolutePath }
+
+    LaunchedEffect(path) {
+        entries = withContext(Dispatchers.IO) {
+            File(path).listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                ?.sortedBy { it.name.lowercase() }
+                ?: emptyList()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("اختر مجلد النسخ") },
+        text = {
+            Column(Modifier.height(320.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        if (path != rootPath) {
+                            File(path).parentFile?.let { path = it.absolutePath }
+                        }
+                    }, enabled = path != rootPath) {
+                        Icon(Icons.Default.ArrowUpward, contentDescription = "للأعلى")
+                    }
+                    Text(
+                        path,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(entries, key = { it.absolutePath }) { dir ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { path = dir.absolutePath }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(dir.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onPick(path) }) { Text("النسخ في هذا المجلد") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
+}
+```
+
+### app/src/main/java/com/example/profilemanager/ui/BatchRenameDialog.kt
+```kotlin
+package com.example.profilemanager.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.profilemanager.data.FileEngineRepository
+import com.example.profilemanager.data.FileItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** One line of the batch rename preview. */
+private data class RenameRow(
+    val oldPath: String,
+    val oldName: String,
+    val newName: String,
+    val error: String?
+)
+
+private fun buildRenamePlan(
+    items: List<FileItem>,
+    prefix: String,
+    suffix: String,
+    numbering: Boolean,
+    start: Int,
+    step: Int,
+    find: String,
+    replace: String,
+    keepExtension: Boolean,
+    repo: FileEngineRepository
+): List<RenameRow> {
+    val raw = items.mapIndexed { index, item ->
+        val name = item.name
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val extension = if (dot > 0) name.substring(dot) else ""
+        val replaced = if (find.isNotEmpty()) stem.replace(find, replace) else stem
+        val number = if (numbering) (start + index * step).toString() else ""
+        val newStem = prefix + replaced + suffix + number
+        val newName = newStem + if (keepExtension) extension else ""
+        Triple(item, name, newName.trim())
+    }
+
+    val counts = raw.groupingBy { it.third.lowercase() }.eachCount()
+    val batchPaths = items.map { it.path }.toSet()
+    return raw.map { (item, oldName, newName) ->
+        val parent = File(item.path).parentFile
+        val error = when {
+            newName.isBlank() -> "اسم فارغ"
+            newName == oldName -> "بلا تغيير"
+            !repo.isSafeName(newName) -> "اسم غير صالح"
+            (counts[newName.lowercase()] ?: 0) > 1 -> "مكرر داخل الدفعة"
+            parent != null && File(parent, newName).exists() && File(parent, newName).absolutePath !in batchPaths ->
+                "يوجد عنصر بهذا الاسم"
+            else -> null
+        }
+        RenameRow(item.path, oldName, newName, error)
+    }
+}
+
+/**
+ * Renames a whole selection at once: prefix, suffix, numbering with a start and a
+ * step, find and replace, and an option to keep the extension. The preview is
+ * built before anything is touched, and the batch is applied all or nothing.
+ */
+@Composable
+fun BatchRenameDialog(
+    items: List<FileItem>,
+    repo: FileEngineRepository,
+    onDismiss: () -> Unit,
+    onFinished: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var prefix by remember { mutableStateOf("") }
+    var suffix by remember { mutableStateOf("") }
+    var numbering by remember { mutableStateOf(false) }
+    var startText by remember { mutableStateOf("1") }
+    var stepText by remember { mutableStateOf("1") }
+    var find by remember { mutableStateOf("") }
+    var replace by remember { mutableStateOf("") }
+    var keepExtension by remember { mutableStateOf(true) }
+    var running by remember { mutableStateOf(false) }
+
+    val start = startText.toIntOrNull() ?: 0
+    val step = stepText.toIntOrNull() ?: 1
+    val plan = remember(items, prefix, suffix, numbering, start, step, find, replace, keepExtension) {
+        buildRenamePlan(items, prefix, suffix, numbering, start, step, find, replace, keepExtension, repo)
+    }
+    val blocking = plan.filter { it.error != null && it.error != "بلا تغيير" }
+    val changing = plan.count { it.error == null }
+
+    AlertDialog(
+        onDismissRequest = { if (!running) onDismiss() },
+        title = { Text("إعادة تسمية ${items.size} عنصر") },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = prefix,
+                    onValueChange = { prefix = it },
+                    label = { Text("بادئة") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = suffix,
+                    onValueChange = { suffix = it },
+                    label = { Text("لاحقة") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = numbering, onCheckedChange = { numbering = it })
+                    Spacer(Modifier.padding(horizontal = 4.dp))
+                    Text("ترقيم", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (numbering) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = startText,
+                            onValueChange = { startText = it.filter { ch -> ch.isDigit() || ch == '-' } },
+                            label = { Text("يبدأ من") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = stepText,
+                            onValueChange = { stepText = it.filter { ch -> ch.isDigit() || ch == '-' } },
+                            label = { Text("الخطوة") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = find,
+                        onValueChange = { find = it },
+                        label = { Text("بحث") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = replace,
+                        onValueChange = { replace = it },
+                        label = { Text("استبدال") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = keepExtension, onCheckedChange = { keepExtension = it })
+                    Spacer(Modifier.padding(horizontal = 4.dp))
+                    Text("الحفاظ على الامتداد", style = MaterialTheme.typography.bodyMedium)
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text("المعاينة", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(4.dp))
+                plan.take(40).forEach { row ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                row.oldName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                row.newName,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        val error = row.error
+                        if (error != null) {
+                            Text(
+                                error,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (error == "بلا تغيير") MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+                if (plan.size > 40) {
+                    Text(
+                        "و${plan.size - 40} عنصرًا آخر",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (blocking.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "لا يمكن التنفيذ: ${blocking.size} اسم يحتاج تعديلًا (مكرر أو غير صالح أو موجود بالفعل).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !running && blocking.isEmpty() && changing > 0,
+                onClick = {
+                    running = true
+                    scope.launch {
+                        val outcome = withContext(Dispatchers.IO) { applyBatch(plan.filter { it.error == null }, repo) }
+                        running = false
+                        onFinished(
+                            outcome.fold(
+                                onSuccess = { "تمت إعادة تسمية $it عنصر" },
+                                onFailure = { "لم تكتمل إعادة التسمية، وأُعيدت الأسماء السابقة. تعذر عند: ${it.message}" }
+                            )
+                        )
+                        onDismiss()
+                    }
+                }
+            ) { Text(if (running) "جاري التنفيذ…" else "إعادة التسمية") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !running) { Text("إلغاء") } }
+    )
+}
+
+/**
+ * Renames through temporary names so swapping two names inside the batch works,
+ * and puts every name back if any single rename fails.
+ */
+private suspend fun applyBatch(rows: List<RenameRow>, repo: FileEngineRepository): Result<Int> {
+    if (rows.isEmpty()) return Result.success(0)
+    val stamp = System.currentTimeMillis()
+    val staged = ArrayList<Triple<String, String, String>>()
+    for ((index, row) in rows.withIndex()) {
+        val parent = File(row.oldPath).parentFile ?: return Result.failure(IllegalStateException(row.oldName))
+        val tempName = ".renaming_${stamp}_$index"
+        if (!repo.rename(row.oldPath, tempName)) {
+            staged.asReversed().forEach { (oldPath, tempPath, _) ->
+                repo.rename(tempPath, File(oldPath).name)
+            }
+            return Result.failure(IllegalStateException(row.oldName))
+        }
+        staged.add(Triple(row.oldPath, File(parent, tempName).absolutePath, row.newName))
+    }
+    for (index in staged.indices) {
+        val (oldPath, tempPath, newName) = staged[index]
+        if (!repo.rename(tempPath, newName)) {
+            for (done in 0 until index) {
+                val (doneOld, _, doneNew) = staged[done]
+                val finalPath = File(File(doneOld).parentFile, doneNew).absolutePath
+                repo.rename(finalPath, File(doneOld).name)
+            }
+            for (rest in index until staged.size) {
+                val (restOld, restTemp, _) = staged[rest]
+                repo.rename(restTemp, File(restOld).name)
+            }
+            return Result.failure(IllegalStateException(File(oldPath).name))
+        }
+    }
+    return Result.success(staged.size)
+}
+```
+
 ### app/src/main/java/com/example/profilemanager/ui/ExternalStorageScreen.kt
 ```kotlin
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -4168,30 +5588,52 @@ fun ExternalStorageScreen() {
 package com.example.profilemanager.ui
 
 import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
-import android.widget.MediaController
+import android.os.ParcelFileDescriptor
 import android.widget.VideoView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.WrapText
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -4208,19 +5650,64 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.profilemanager.data.FileItem
 import com.example.profilemanager.data.MediaCache
+import com.example.profilemanager.data.formatBytes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.zip.ZipFile
 
 /**
- * Full screen image viewer: pinch to zoom, drag to pan while zoomed, swipe
- * between the images of the current folder, and share or open with another app
- * from the bar at the top.
+ * In-app viewers. Everything here runs offline on the device: images and videos
+ * through the platform decoders, PDF through Android's own PdfRenderer, and Word
+ * documents by reading word/document.xml out of the .docx zip. No library, no
+ * network, no Google services.
  */
+
+private fun timeLabel(millis: Int): String {
+    val safe = millis.coerceAtLeast(0) / 1000
+    val minutes = safe / 60
+    val seconds = safe % 60
+    return "%d:%02d".format(minutes, seconds)
+}
+
+/** A bitmap the user can pinch to zoom and drag while zoomed. */
+@Composable
+private fun ZoomableBitmap(bitmap: Bitmap, description: String, resetKey: Any) {
+    var scale by remember(resetKey) { mutableStateOf(1f) }
+    var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
+    Image(
+        bitmap = bitmap.asImageBitmap(),
+        contentDescription = description,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(resetKey) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    scale = (scale * zoom).coerceIn(1f, 6f)
+                    offset = if (scale > 1.01f) offset + pan else Offset.Zero
+                }
+            }
+            .graphicsLayer(
+                scaleX = scale,
+                scaleY = scale,
+                translationX = offset.x,
+                translationY = offset.y
+            )
+    )
+}
+
+/** Full screen image viewer: pinch to zoom, swipe between the folder's images. */
 @Composable
 fun ImageViewerDialog(
     images: List<FileItem>,
@@ -4256,84 +5743,790 @@ fun ImageViewerDialog(
 
 @Composable
 private fun ZoomableImage(item: FileItem) {
+    val context = LocalContext.current
     var bitmap by remember(item.path) { mutableStateOf<Bitmap?>(null) }
-    var scale by remember(item.path) { mutableStateOf(1f) }
-    var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
+    var failed by remember(item.path) { mutableStateOf(false) }
 
     LaunchedEffect(item.path) {
-        bitmap = MediaCache.fullImage(item, 2000)
+        val loaded = MediaCache.fullImage(item, 2000)
+        bitmap = loaded
+        failed = loaded == null
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val loaded = bitmap
-        if (loaded == null) {
-            CircularProgressIndicator(color = Color.White)
-        } else {
-            Image(
-                bitmap = loaded.asImageBitmap(),
-                contentDescription = item.name,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(item.path) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 6f)
-                            offset = if (scale > 1.01f) offset + pan else Offset.Zero
-                        }
-                    }
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offset.x,
-                        translationY = offset.y
-                    )
-            )
+        when {
+            loaded != null -> ZoomableBitmap(loaded, item.name, item.path)
+            failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("تعذر عرض هذه الصورة داخل التطبيق", color = Color.White)
+                Spacer(Modifier.height(12.dp))
+                TextButton(onClick = { openFileExternally(context, item.path) }) {
+                    Text("فتح بتطبيق آخر", color = Color.White)
+                }
+            }
+            else -> CircularProgressIndicator(color = Color.White)
         }
     }
 }
 
 /**
- * In-app video player with the standard media controls. The video stays inside
- * the app; sharing or opening in another player is one tap away in the top bar.
+ * Video player with its own controls: play and pause, ten second skips, a seek
+ * bar with elapsed and total time, and a full screen button the user presses
+ * when they want it. The video opens in the normal layout.
  */
 @Composable
 fun VideoPlayerDialog(item: FileItem, onClose: () -> Unit) {
     val context = LocalContext.current
     var player by remember { mutableStateOf<VideoView?>(null) }
+    var failed by remember(item.path) { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
+    var durationMs by remember { mutableStateOf(0) }
+    var positionMs by remember { mutableStateOf(0) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var videoRatio by remember { mutableStateOf(16f / 9f) }
+
+    LaunchedEffect(player) {
+        while (true) {
+            val view = player
+            if (view != null && !failed) {
+                val total = runCatching { view.duration }.getOrDefault(0)
+                if (total > 0) durationMs = total
+                if (!scrubbing) positionMs = runCatching { view.currentPosition }.getOrDefault(0)
+                playing = runCatching { view.isPlaying }.getOrDefault(false)
+            }
+            delay(400)
+        }
+    }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            AndroidView(
-                factory = { ctx ->
-                    VideoView(ctx).apply {
-                        setMediaController(MediaController(ctx).also { controller -> controller.setAnchorView(this) })
-                        setOnPreparedListener { mediaPlayer: MediaPlayer ->
-                            mediaPlayer.isLooping = false
-                            start()
-                        }
-                        setOnErrorListener { _, _, _ ->
-                            toast(ctx, "تعذر تشغيل الفيديو")
-                            true
-                        }
-                        setVideoPath(item.path)
-                        player = this
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
+            if (!fullscreen) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color.White)
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-            DisposableEffect(Unit) {
-                onDispose {
-                    runCatching { player?.stopPlayback() }
-                    player = null
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = item.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = timeLabel(positionMs) + " / " + timeLabel(durationMs),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.75f)
+                        )
+                    }
+                    IconButton(onClick = { shareFile(context, listOf(item.path)) }) {
+                        Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = Color.White)
+                    }
+                    IconButton(onClick = { openFileExternally(context, item.path) }) {
+                        Icon(Icons.Default.OpenInNew, contentDescription = "فتح بتطبيق آخر", tint = Color.White)
+                    }
                 }
             }
-            ViewerBar(
-                title = item.name,
-                subtitle = null,
-                onShare = { shareFile(context, listOf(item.path)) },
-                onOpenWith = { openFileExternally(context, item.path) },
-                onClose = onClose
-            )
+
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (fullscreen) Modifier.weight(1f) else Modifier.aspectRatio(videoRatio)),
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            setOnPreparedListener { mediaPlayer: MediaPlayer ->
+                                mediaPlayer.isLooping = false
+                                if (mediaPlayer.videoWidth > 0 && mediaPlayer.videoHeight > 0) {
+                                    videoRatio = mediaPlayer.videoWidth.toFloat() / mediaPlayer.videoHeight.toFloat()
+                                }
+                                start()
+                            }
+                            setOnErrorListener { _, _, _ ->
+                                failed = true
+                                true
+                            }
+                            setVideoPath(item.path)
+                            player = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                if (failed) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("تعذر تشغيل هذا الفيديو داخل التطبيق", color = Color.White)
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = { openFileExternally(context, item.path) }) {
+                            Text("فتح بتطبيق آخر", color = Color.White)
+                        }
+                    }
+                }
+
+                if (fullscreen) {
+                    Row(Modifier.fillMaxWidth().align(Alignment.TopCenter), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color.White)
+                        }
+                        Text(
+                            text = item.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { fullscreen = false }) {
+                            Icon(Icons.Default.FullscreenExit, contentDescription = "إنهاء الشاشة الكاملة", tint = Color.White)
+                        }
+                    }
+                }
+            }
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = if (fullscreen) 0.45f else 0f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        val view = player ?: return@IconButton
+                        if (view.isPlaying) view.pause() else view.start()
+                    }) {
+                        Icon(
+                            if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (playing) "إيقاف مؤقت" else "تشغيل",
+                            tint = Color.White
+                        )
+                    }
+                    IconButton(onClick = {
+                        val view = player ?: return@IconButton
+                        val target = (view.currentPosition - 10_000).coerceAtLeast(0)
+                        view.seekTo(target)
+                        positionMs = target
+                    }) {
+                        Icon(Icons.Default.FastRewind, contentDescription = "ارجاع ١٠ ثوان", tint = Color.White)
+                    }
+                    IconButton(onClick = {
+                        val view = player ?: return@IconButton
+                        val target = if (durationMs > 0) {
+                            (view.currentPosition + 10_000).coerceAtMost(durationMs)
+                        } else {
+                            view.currentPosition + 10_000
+                        }
+                        view.seekTo(target)
+                        positionMs = target
+                    }) {
+                        Icon(Icons.Default.FastForward, contentDescription = "تقديم ١٠ ثوان", tint = Color.White)
+                    }
+                    if (!fullscreen) {
+                        IconButton(onClick = { fullscreen = true }) {
+                            Icon(Icons.Default.Fullscreen, contentDescription = "شاشة كاملة", tint = Color.White)
+                        }
+                    }
+                }
+                Slider(
+                    value = positionMs.coerceIn(0, durationMs.coerceAtLeast(1)).toFloat(),
+                    onValueChange = { value ->
+                        scrubbing = true
+                        positionMs = value.toInt()
+                    },
+                    onValueChangeFinished = {
+                        player?.seekTo(positionMs)
+                        scrubbing = false
+                    },
+                    valueRange = 0f..durationMs.coerceAtLeast(1).toFloat()
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(timeLabel(positionMs), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall)
+                    Text(timeLabel(durationMs), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(item.path) {
+        onDispose {
+            runCatching { player?.stopPlayback() }
+            player = null
+        }
+    }
+}
+
+/**
+ * Audio player for the music files of one folder. Play, pause, stop, seek, and
+ * skip to the next or previous track. Playback lives only while this screen is
+ * open: closing it releases the player, so nothing keeps playing in the
+ * background and a new file never inherits the old one's sound.
+ */
+@Composable
+fun AudioPlayerDialog(
+    tracks: List<FileItem>,
+    startIndex: Int,
+    folderLabel: String,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    var index by remember(tracks) { mutableStateOf(startIndex.coerceIn(0, tracks.lastIndex)) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playing by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableStateOf(0) }
+    var durationMs by remember { mutableStateOf(0) }
+    var failed by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var completed by remember { mutableStateOf(false) }
+
+    if (tracks.isEmpty()) {
+        LaunchedEffect(Unit) { onClose() }
+        return
+    }
+
+    val current = tracks[index]
+
+    DisposableEffect(current.path) {
+        val media = MediaPlayer()
+        failed = false
+        playing = false
+        positionMs = 0
+        durationMs = 0
+        completed = false
+        runCatching {
+            media.setDataSource(current.path)
+            media.setOnPreparedListener { prepared ->
+                durationMs = prepared.duration
+                prepared.start()
+                playing = true
+            }
+            media.setOnCompletionListener {
+                playing = false
+                completed = true
+            }
+            media.setOnErrorListener { _, _, _ ->
+                failed = true
+                playing = false
+                true
+            }
+            media.prepareAsync()
+        }.onFailure { failed = true }
+        player = media
+        onDispose {
+            runCatching { if (media.isPlaying) media.stop() }
+            runCatching { media.release() }
+            player = null
+        }
+    }
+
+    LaunchedEffect(current.path) {
+        while (true) {
+            val media = player
+            if (media != null && !failed && !scrubbing) {
+                positionMs = runCatching { media.currentPosition }.getOrDefault(0)
+                playing = runCatching { media.isPlaying }.getOrDefault(false)
+            }
+            delay(400)
+        }
+    }
+
+    LaunchedEffect(completed, index) {
+        if (completed) {
+            completed = false
+            if (index + 1 < tracks.size) index += 1
+        }
+    }
+
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = "إغلاق")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = current.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = folderLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = { shareFile(context, listOf(current.path)) }) {
+                    Icon(Icons.Default.Share, contentDescription = "مشاركة")
+                }
+                IconButton(onClick = { openFileExternally(context, current.path) }) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = "فتح بتطبيق آخر")
+                }
+            }
+
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.height(96.dp).width(96.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = current.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
+                    Text(
+                        text = "${index + 1} من ${tracks.size}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (failed) {
+                        Spacer(Modifier.height(12.dp))
+                        Text("تعذر تشغيل هذا الملف الصوتي داخل التطبيق")
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = { openFileExternally(context, current.path) }) {
+                            Text("فتح بتطبيق آخر")
+                        }
+                    }
+                }
+            }
+
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Slider(
+                    value = positionMs.coerceIn(0, durationMs.coerceAtLeast(1)).toFloat(),
+                    onValueChange = { value ->
+                        scrubbing = true
+                        positionMs = value.toInt()
+                    },
+                    onValueChangeFinished = {
+                        player?.seekTo(positionMs)
+                        scrubbing = false
+                    },
+                    valueRange = 0f..durationMs.coerceAtLeast(1).toFloat()
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(timeLabel(positionMs), style = MaterialTheme.typography.labelSmall)
+                    Text(timeLabel(durationMs), style = MaterialTheme.typography.labelSmall)
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { if (index > 0) index -= 1 },
+                        enabled = index > 0
+                    ) {
+                        Icon(
+                            Icons.Default.SkipPrevious,
+                            contentDescription = "المقطع السابق",
+                            tint = if (index > 0) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        )
+                    }
+                    IconButton(onClick = {
+                        val media = player ?: return@IconButton
+                        if (media.isPlaying) media.pause() else media.start()
+                    }) {
+                        Icon(
+                            if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (playing) "إيقاف مؤقت" else "تشغيل",
+                            modifier = Modifier.height(36.dp).width(36.dp)
+                        )
+                    }
+                    IconButton(onClick = {
+                        val media = player ?: return@IconButton
+                        runCatching { media.pause() }
+                        runCatching { media.seekTo(0) }
+                        playing = false
+                        positionMs = 0
+                    }) {
+                        Icon(Icons.Default.Stop, contentDescription = "إيقاف")
+                    }
+                    IconButton(
+                        onClick = { if (index + 1 < tracks.size) index += 1 },
+                        enabled = index + 1 < tracks.size
+                    ) {
+                        Icon(
+                            Icons.Default.SkipNext,
+                            contentDescription = "المقطع التالي",
+                            tint = if (index + 1 < tracks.size) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** PDF reader on top of Android's own PdfRenderer: page by page, pinch to zoom. */
+@Composable
+fun PdfViewerDialog(item: FileItem, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var page by remember(item.path) { mutableStateOf(0) }
+    var pageCount by remember(item.path) { mutableStateOf(0) }
+    var bitmap by remember(item.path) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(item.path) { mutableStateOf(true) }
+    var failed by remember(item.path) { mutableStateOf(false) }
+
+    LaunchedEffect(item.path, page) {
+        loading = true
+        val rendered = withContext(Dispatchers.IO) {
+            runCatching {
+                ParcelFileDescriptor.open(File(item.path), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+                    PdfRenderer(descriptor).use { renderer ->
+                        val count = renderer.pageCount
+                        if (count <= 0) return@runCatching null
+                        val safePage = page.coerceIn(0, count - 1)
+                        val pdfPage = renderer.openPage(safePage)
+                        val targetWidth = 1400
+                        val ratio = targetWidth.toFloat() / pdfPage.width
+                        val height = (pdfPage.height * ratio).toInt().coerceAtLeast(1)
+                        val image = Bitmap.createBitmap(targetWidth, height, Bitmap.Config.ARGB_8888)
+                        image.eraseColor(android.graphics.Color.WHITE)
+                        pdfPage.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        pdfPage.close()
+                        pageCount = count
+                        image
+                    }
+                }
+            }.getOrNull()
+        }
+        bitmap = rendered
+        failed = rendered == null
+        loading = false
+    }
+
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color.White)
+                }
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { shareFile(context, listOf(item.path)) }) {
+                    Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = Color.White)
+                }
+                IconButton(onClick = { openFileExternally(context, item.path) }) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = "فتح بتطبيق آخر", tint = Color.White)
+                }
+            }
+
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                val loaded = bitmap
+                when {
+                    loaded != null -> ZoomableBitmap(loaded, item.name, "${item.path}#$page")
+                    loading -> CircularProgressIndicator(color = Color.White)
+                    failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("تعذر عرض هذا الملف داخل التطبيق", color = Color.White)
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = { openFileExternally(context, item.path) }) {
+                            Text("فتح بتطبيق آخر", color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                TextButton(onClick = { if (page > 0) page -= 1 }, enabled = page > 0) {
+                    Text("السابق", color = if (page > 0) Color.White else Color.White.copy(alpha = 0.4f))
+                }
+                Text(
+                    text = if (pageCount > 0) "صفحة ${page + 1} من $pageCount" else "…",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                TextButton(
+                    onClick = { if (page + 1 < pageCount) page += 1 },
+                    enabled = page + 1 < pageCount
+                ) {
+                    Text(
+                        "التالي",
+                        color = if (page + 1 < pageCount) Color.White else Color.White.copy(alpha = 0.4f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Reads the visible text of a .docx by unpacking word/document.xml. */
+private fun readDocxText(file: File): String? = runCatching {
+    ZipFile(file).use { zip ->
+        val entry = zip.getEntry("word/document.xml") ?: return@use null
+        val xml = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+        val spaced = xml
+            .replace("</w:p>", "\n")
+            .replace("<w:br/>", "\n")
+            .replace("<w:br />", "\n")
+            .replace("<w:tab/>", "\t")
+            .replace("<w:tab />", "\t")
+        val plain = spaced.replace(Regex("<[^>]+>"), "")
+        plain
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+    }
+}.getOrNull()
+
+/** Read-only Word reader for .docx files. */
+@Composable
+fun DocxReaderDialog(item: FileItem, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var text by remember(item.path) { mutableStateOf<String?>(null) }
+    var failed by remember(item.path) { mutableStateOf(false) }
+
+    LaunchedEffect(item.path) {
+        val loaded = withContext(Dispatchers.IO) { readDocxText(File(item.path)) }
+        if (loaded.isNullOrBlank()) failed = true else text = loaded
+    }
+
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = "إغلاق")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "قراءة فقط",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { shareFile(context, listOf(item.path)) }) {
+                    Icon(Icons.Default.Share, contentDescription = "مشاركة")
+                }
+                IconButton(onClick = { openFileExternally(context, item.path) }) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = "فتح بتطبيق آخر")
+                }
+            }
+
+            val loaded = text
+            if (loaded != null) {
+                Text(
+                    text = loaded,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp)
+                )
+            } else if (failed) {
+                Column(
+                    Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "تعذر قراءة هذا الملف داخل التطبيق. ملفات Word القديمة بصيغة .doc ليست حزمة مضغوطة، فلا يمكن قراءتها بهذه الطريقة.",
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = { openFileExternally(context, item.path) }) {
+                        Text("فتح بتطبيق آخر")
+                    }
+                }
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+        }
+    }
+}
+
+/** A preview of a text file, streamed in chunks rather than read whole. */
+private data class TextPreview(val text: String?, val truncated: Boolean, val tooLarge: Boolean)
+
+private const val TEXT_PREVIEW_BYTES = 1_000_000
+private const val TEXT_HARD_LIMIT_BYTES = 32L * 1024L * 1024L
+
+private fun readTextPreview(file: File): TextPreview {
+    if (!file.isFile || !file.canRead()) return TextPreview(null, false, false)
+    if (file.length() > TEXT_HARD_LIMIT_BYTES) return TextPreview(null, false, true)
+    val limit = minOf(file.length(), TEXT_PREVIEW_BYTES.toLong()).toInt()
+    val builder = StringBuilder(limit.coerceAtMost(256 * 1024))
+    file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        var readTotal = 0
+        while (readTotal < limit) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            val take = minOf(read, limit - readTotal)
+            builder.append(String(buffer, 0, take, Charsets.UTF_8))
+            readTotal += take
+        }
+    }
+    return TextPreview(builder.toString(), file.length() > limit, false)
+}
+
+/**
+ * Read-only text and code viewer: monospace, selectable, optional line wrap, and
+ * a clear message for files too large to show. The file is streamed, so a long
+ * log never has to fit in memory at once.
+ */
+@Composable
+fun TextViewerDialog(item: FileItem, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var preview by remember(item.path) { mutableStateOf<TextPreview?>(null) }
+    var wrap by remember(item.path) { mutableStateOf(true) }
+
+    LaunchedEffect(item.path) {
+        preview = withContext(Dispatchers.IO) { readTextPreview(File(item.path)) }
+    }
+
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = "إغلاق")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = formatBytes(item.sizeBytes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { wrap = !wrap }) {
+                    Icon(
+                        Icons.Default.WrapText,
+                        contentDescription = if (wrap) "إيقاف التفاف الأسطر" else "التفاف الأسطر",
+                        tint = if (wrap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { shareFile(context, listOf(item.path)) }) {
+                    Icon(Icons.Default.Share, contentDescription = "مشاركة")
+                }
+                IconButton(onClick = { openFileExternally(context, item.path) }) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = "فتح بتطبيق آخر")
+                }
+            }
+
+            val loaded = preview
+            when {
+                loaded == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                loaded.tooLarge -> Column(
+                    Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        "الملف كبير جدًا للعرض داخل التطبيق (${formatBytes(item.sizeBytes)}). يمكن فتحه بتطبيق آخر.",
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = { openFileExternally(context, item.path) }) {
+                        Text("فتح بتطبيق آخر")
+                    }
+                }
+                loaded.text != null -> Column(Modifier.fillMaxSize()) {
+                    if (loaded.truncated) {
+                        Text(
+                            "يُعرض أول ${formatBytes(TEXT_PREVIEW_BYTES.toLong())} من ${formatBytes(item.sizeBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        Box(Modifier.horizontalScroll(rememberScrollState())) {
+                            SelectionContainer {
+                                Text(
+                                    text = loaded.text.orEmpty(),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    softWrap = wrap,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> Column(
+                    Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("تعذر قراءة هذا الملف كنص", textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = { openFileExternally(context, item.path) }) {
+                        Text("فتح بتطبيق آخر")
+                    }
+                }
+            }
         }
     }
 }
@@ -4370,7 +6563,7 @@ private fun ViewerBar(
                     Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
                 }
             }
-            Spacer(Modifier.padding(2.dp))
+            Spacer(Modifier.width(2.dp))
             IconButton(onClick = onShare) {
                 Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = Color.White)
             }
@@ -5497,10 +7690,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
@@ -5526,8 +7721,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FabPosition
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -5578,6 +7771,7 @@ import com.example.profilemanager.data.StartScreen
 import com.example.profilemanager.data.ThemePreference
 import com.example.profilemanager.data.VaultManager
 import com.example.profilemanager.data.formatBytes
+import com.example.profilemanager.ui.AppBackupScreen
 import com.example.profilemanager.ui.ChoiceChips
 import com.example.profilemanager.ui.ExternalStorageScreen
 import com.example.profilemanager.ui.FilesBridge
@@ -5648,7 +7842,6 @@ fun AppRoot() {
     var showFilter by remember { mutableStateOf(false) }
     var showFolderOptions by remember { mutableStateOf(false) }
     var showOperations by remember { mutableStateOf(false) }
-    var showCreateMenu by remember { mutableStateOf(false) }
 
     val pinnedFolders by app.favorites.favoritesFlow.collectAsState(initial = app.favorites.current())
     val existingPins = pinnedFolders.filter { java.io.File(it).isDirectory }
@@ -5720,6 +7913,7 @@ fun AppRoot() {
         DrawerEntry("وحدات التخزين SD / USB", Icons.Default.Storage, Color(0xFF1E88E5)) { goTo(StartScreen.STORAGE) },
         DrawerEntry("محلل التخزين", Icons.Default.Assessment, Color(0xFF00897B)) { goTo(StartScreen.ANALYSIS) },
         DrawerEntry("الخزنة الآمنة", Icons.Default.Lock, Color(0xFFF0932B)) { goTo(StartScreen.VAULT) },
+        DrawerEntry("نسخ التطبيقات", Icons.Default.Android, Color(0xFF8E44AD)) { goTo(StartScreen.APP_BACKUP) },
         DrawerEntry("الإعدادات", Icons.Default.Settings, Color(0xFF78909C)) { goTo(StartScreen.SETTINGS) }
     )
 
@@ -5859,7 +8053,6 @@ fun AppRoot() {
                     modifier = Modifier.fillMaxSize(),
                     containerColor = MaterialTheme.colorScheme.background,
                     snackbarHost = { SnackbarHost(snackbar) },
-                    floatingActionButtonPosition = FabPosition.Start,
                     topBar = {
                         // The bar is laid out left to right so the menu button sits on the
                         // left and search and overflow stay on the right, while the title
@@ -5908,6 +8101,24 @@ fun AppRoot() {
                                                     expanded = showOverflow,
                                                     onDismissRequest = { showOverflow = false }
                                                 ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("مجلد جديد") },
+                                                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                                                        onClick = {
+                                                            showOverflow = false
+                                                            bridge.createKind = com.example.profilemanager.ui.CreateKind.FOLDER
+                                                            bridge.createSignal += 1
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("ملف نصي جديد") },
+                                                        leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                                        onClick = {
+                                                            showOverflow = false
+                                                            bridge.createKind = com.example.profilemanager.ui.CreateKind.TEXT_FILE
+                                                            bridge.createSignal += 1
+                                                        }
+                                                    )
                                                     DropdownMenuItem(
                                                         text = { Text("تحديد الكل") },
                                                         leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null) },
@@ -5964,17 +8175,6 @@ fun AppRoot() {
                             )
                         }
                     },
-                    floatingActionButton = {
-                        if (screen == StartScreen.FILES) {
-                            FloatingActionButton(
-                                onClick = { showCreateMenu = true },
-                                containerColor = Color(0xFFF0A32E),
-                                contentColor = Color.White
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "إنشاء")
-                            }
-                        }
-                    }
                 ) { padding ->
                     Box(Modifier.fillMaxSize().padding(padding)) {
                         when (screen) {
@@ -5995,34 +8195,13 @@ fun AppRoot() {
                                 }
                             )
                             StartScreen.VAULT -> VaultScreen(app)
+                            StartScreen.APP_BACKUP -> AppBackupScreen(app)
                             StartScreen.SETTINGS -> SettingsScreen(app)
                         }
                     }
                 }
             }
         }
-    }
-
-    if (showCreateMenu) {
-        AlertDialog(
-            onDismissRequest = { showCreateMenu = false },
-            title = { Text("إنشاء") },
-            text = {
-                Column {
-                    TextButton(onClick = {
-                        showCreateMenu = false
-                        bridge.createKind = com.example.profilemanager.ui.CreateKind.FOLDER
-                        bridge.createSignal += 1
-                    }) { Text("مجلد جديد") }
-                    TextButton(onClick = {
-                        showCreateMenu = false
-                        bridge.createKind = com.example.profilemanager.ui.CreateKind.TEXT_FILE
-                        bridge.createSignal += 1
-                    }) { Text("ملف نصي جديد") }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showCreateMenu = false }) { Text("إلغاء") } }
-        )
     }
 
     if (showViewOptions) {
@@ -6054,6 +8233,11 @@ fun AppRoot() {
                         title = "إظهار عدد العناصر والأحجام",
                         checked = settings.showItemCounts,
                         onCheckedChange = { value -> app.settingsRepository.update { it.copy(showItemCounts = value) } }
+                    )
+                    SwitchRow(
+                        title = "إظهار الملفات المخفية",
+                        checked = settings.showHiddenFiles,
+                        onCheckedChange = { value -> app.settingsRepository.update { it.copy(showHiddenFiles = value) } }
                     )
                     ChoiceChips(
                         label = "شكل أيقونة المجلد",
@@ -6392,6 +8576,136 @@ class ArchiveManagerTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+}
+```
+
+### app/src/test/java/com/example/profilemanager/data/ArchiveManagerRarSevenZTest.kt
+```kotlin
+package com.example.profilemanager.data
+
+import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
+import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.Base64
+
+/**
+ * RAR and 7z extraction: the same safety rules the zip path already follows.
+ * The RAR fixtures are two tiny archives from the junrar test suite: one that
+ * escapes the destination through "..", one through a Windows-style path, and a
+ * plain archive with a single empty file.
+ */
+class ArchiveManagerRarSevenZTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private val manager = ArchiveManager(sdkInt = 29)
+
+    private val plainRar = "UmFyIRoHAM+QcwAADQAAAAAAAABmlXQgki8AAAAAAAAAAAACAAAAAERvaFUdMAoAIAAAAD8udHh0ADBwxgIA8F6NRMQ9ewBABwA="
+    private val escapeRar = "UmFyIRoHAAAAcwAADQAAAAAAAAAAAHQAAEYAAQAAAAEAAAADgxbcjAAAAAAdMCYAIAAAAC4uL2V4dHJhY3RfZXZpbC8uLi9leHRyYWN0L3BheWxvYWQudHh0eMQ9ewBABwA="
+    private val parentDirRar = "UmFyIRoHAM+QcwAADQAAAAAAAAAIi3QAgDcADAAAAAwAAAADGIIPiQAAIVoAMBcApIEAAC4uXC4uXHRtcFxleGlzdGluZy1maWxlT3ZlcndyaXR0ZW4KxD17AEAHAA=="
+
+    private fun writeBase64(name: String, base64: String): File {
+        val file = temp.newFile(name)
+        file.writeBytes(Base64.getDecoder().decode(base64))
+        return file
+    }
+
+    private fun create7z(file: File, entries: List<Pair<String, ByteArray>>) {
+        SevenZOutputFile(file).use { output ->
+            entries.forEach { (name, bytes) ->
+                val entry = SevenZArchiveEntry().apply {
+                    this.name = name
+                    size = bytes.size.toLong()
+                    isDirectory = false
+                }
+                output.putArchiveEntry(entry)
+                output.write(bytes)
+                output.closeArchiveEntry()
+            }
+        }
+    }
+
+    @Test
+    fun rarExtractsAPlainArchive() {
+        val archive = writeBase64("plain.rar", plainRar)
+        val dest = File(temp.root, "out-plain")
+        val outcome = manager.extractArchiveDetailed(archive, dest)
+        assertTrue("expected success but got $outcome", outcome is ArchiveOutcome.Success)
+        assertEquals(1, (outcome as ArchiveOutcome.Success).files)
+    }
+
+    @Test
+    fun rarRefusesAPathEscape() {
+        val archive = writeBase64("escape.rar", escapeRar)
+        val dest = File(temp.root, "out-escape")
+        val outcome = manager.extractArchiveDetailed(archive, dest)
+        assertTrue("expected refusal but got $outcome", outcome is ArchiveOutcome.Refused)
+        assertTrue(File(temp.root, "extract").listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun rarRefusesAWindowsStyleParentEscape() {
+        val archive = writeBase64("parent.rar", parentDirRar)
+        val dest = File(temp.root, "out-parent")
+        val outcome = manager.extractArchiveDetailed(archive, dest)
+        assertTrue("expected refusal but got $outcome", outcome is ArchiveOutcome.Refused)
+    }
+
+    @Test
+    fun sevenZipRoundTrip() {
+        val archive = temp.newFile("plain.7z")
+        create7z(archive, listOf("note.txt" to "hello seven zip".toByteArray()))
+        val dest = File(temp.root, "out-7z")
+        val outcome = manager.extractArchiveDetailed(archive, dest)
+        assertTrue("expected success but got $outcome", outcome is ArchiveOutcome.Success)
+        assertEquals(1, (outcome as ArchiveOutcome.Success).files)
+        assertEquals("hello seven zip", File(dest, "note.txt").readText())
+    }
+
+    @Test
+    fun sevenZipRefusesAPathEscape() {
+        val archive = temp.newFile("escape.7z")
+        create7z(archive, listOf("../outside.txt" to "nope".toByteArray()))
+        val dest = File(temp.root, "out-7z-escape")
+        val outcome = manager.extractArchiveDetailed(archive, dest)
+        assertTrue("expected refusal but got $outcome", outcome is ArchiveOutcome.Refused)
+    }
+
+    @Test
+    fun sevenZipRefusesTooManyEntries() {
+        val archive = temp.newFile("many.7z")
+        create7z(
+            archive,
+            (1..3).map { "file$it.txt" to "x".toByteArray() }
+        )
+        val strict = ArchiveManager(maxEntries = 2, sdkInt = 29)
+        val outcome = strict.extractArchiveDetailed(archive, File(temp.root, "out-7z-many"))
+        assertTrue("expected refusal but got $outcome", outcome is ArchiveOutcome.Refused)
+    }
+
+    @Test
+    fun sevenZipRefusesTooMuchUncompressedData() {
+        val archive = temp.newFile("big.7z")
+        create7z(archive, listOf("big.txt" to ByteArray(64 * 1024) { 'a'.code.toByte() }))
+        val strict = ArchiveManager(maxUncompressedBytes = 1024, sdkInt = 29)
+        val outcome = strict.extractArchiveDetailed(archive, File(temp.root, "out-7z-big"))
+        assertTrue("expected refusal but got $outcome", outcome is ArchiveOutcome.Refused)
+    }
+
+    @Test
+    fun oldAndroidIsToldPlainlyInsteadOfCrashing() {
+        val archive = writeBase64("plain-old.rar", plainRar)
+        val old = ArchiveManager(sdkInt = 24)
+        val outcome = old.extractArchiveDetailed(archive, File(temp.root, "out-old"))
+        assertTrue(outcome is ArchiveOutcome.Refused)
+        assertTrue((outcome as ArchiveOutcome.Refused).reason.contains("أندرويد 8"))
     }
 }
 ```
