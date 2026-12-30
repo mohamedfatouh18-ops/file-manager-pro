@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>File Manager Pro</title>
+<style>
+body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;max-width:760px;margin:0 auto;padding:28px 20px;line-height:1.75;color:#1b1b1f;background:#fff}
+h1{font-size:1.7rem;margin-bottom:.2rem}
+h2{font-size:1.15rem;margin-top:2rem;border-bottom:1px solid #e3e3e8;padding-bottom:.3rem}
+.ltr{direction:ltr;text-align:left}
+a{color:#0b62d6}
+footer{margin-top:2.5rem;font-size:.85rem;color:#555}
+</style>
+</head>
+<body>
+<h1>File Manager Pro</h1>
+<p>مدير ملفات لأندرويد يعمل على الجهاز نفسه.</p>
+
+<h2>ما يفعله التطبيق</h2>
+<ul>
+<li>تصفح الملفات والمجلدات على الهاتف، ونسخها ونقلها وإعادة تسميتها وحذفها.</li>
+<li>فتح الصور والفيديو والصوت وPDF وملفات Office والأرشيفات، وتحرير ملفات النصوص.</li>
+<li>خزنة مشفّرة على الجهاز لملفات خاصة.</li>
+<li>الاحتفاظ بنسخة من تطبيقات الجهاز على شكل ملفات APK.</li>
+<li>الاتصال بخوادم WebDAV أو FTP التي يضيفها المستخدم، وبحساب Google Drive الخاص به عند ربطه.</li>
+</ul>
+
+<h2>البيانات</h2>
+<p>التطبيق لا يملك سيرفرًا ولا يرسل بيانات إلى أي جهة. كل شيء يبقى على الهاتف، وما يُرفع إلى Google Drive يذهب مباشرة من الهاتف إلى حساب المستخدم عند طلبه. لا إعلانات ولا تحليلات ولا تتبع.</p>
+<p>تفاصيل المعالجة في <a href="privacy.html">سياسة الخصوصية</a>.</p>
+
+<h2 class="ltr">About</h2>
+<p class="ltr">File Manager Pro is an Android file manager that runs entirely on the device: browsing and file operations, media and document viewing, a text editor, an encrypted local vault, app backups, and optional connections to the user's own WebDAV, FTP or Google Drive accounts. There is no backend service. No ads, no analytics, no tracking.</p>
+
+<footer>
+<p>للتواصل: <a href="mailto:mohamedfatouh18@gmail.com">mohamedfatouh18@gmail.com</a></p>
+<p class="ltr">Contact: mohamedfatouh18@gmail.com</p>
+</footer>
+</body>
+</html>

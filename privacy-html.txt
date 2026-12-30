@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>سياسة الخصوصية — File Manager Pro</title>
+<style>
+body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;max-width:760px;margin:0 auto;padding:28px 20px;line-height:1.75;color:#1b1b1f;background:#fff}
+h1{font-size:1.6rem;margin-bottom:.2rem}
+h2{font-size:1.15rem;margin-top:2rem;border-bottom:1px solid #e3e3e8;padding-bottom:.3rem}
+.ltr{direction:ltr;text-align:left}
+a{color:#0b62d6}
+footer{margin-top:2.5rem;font-size:.85rem;color:#555}
+</style>
+</head>
+<body>
+<h1>سياسة الخصوصية — File Manager Pro</h1>
+<p>آخر تحديث: ٣٠ ديسمبر ٢٠٢٦</p>
+
+<h2>ما نجمعه</h2>
+<p>لا شيء. التطبيق لا يجمع بيانات شخصية ولا يرسلها إلى المطوّر، ولا يحتوي إعلانات أو أدوات تحليل أو تتبع.</p>
+
+<h2>أين تبقى بياناتك</h2>
+<p>الملفات وإعدادات التطبيق والخزنة المشفّرة ونسخ التطبيقات تبقى على هاتفك. لا يوجد سيرفر للمطوّر، ولا تُرسل أي بيانات إليه.</p>
+
+<h2>بيانات حساب Google</h2>
+<p>إذا ربطت حساب Google Drive، يطلب التطبيق صلاحية Drive ليعرض وينقل وينسخ ويحذف الملفات التي تختارها أنت داخل التطبيق. تُستخدم هذه الصلاحية لهذا الغرض فقط. التوكن يُخزَّن مشفّرًا على الجهاز، ويمكنك فصله في أي وقت من داخل التطبيق، ويُلغى التوكن عند الفصل.</p>
+<p>لا يُشارك أي شيء من بيانات Google مع أي طرف ثالث، ولا يُستخدم لأي غرض غير العمليات التي تطلبها داخل التطبيق، ولا يُستخدم في الإعلانات أو لتدريب نماذج.</p>
+<p><strong>استخدامنا للمعلومات الواردة من واجهات Google يتوافق مع سياسة بيانات مستخدمي خدمات Google API، بما في ذلك متطلبات الاستخدام المحدود (Limited Use).</strong></p>
+
+<h2>خوادمك الخاصة</h2>
+<p>إذا أضفت خادم WebDAV أو FTP، يتصل التطبيق بالعنوان الذي تدخله أنت، ويُخزَّن اسم المستخدم وكلمة المرور مشفّرين على الجهاز. لا يمر أي شيء عبر المطوّر.</p>
+
+<h2>حذف البيانات</h2>
+<p>حذف التطبيق أو مسح بياناته من إعدادات أندرويد يمحو كل ما خزّنه التطبيق على الجهاز. لإلغاء صلاحية Google، افصل الحساب من داخل التطبيق أو أزل الوصول من صفحة أذونات حسابك في Google.</p>
+
+<h2>الأطفال</h2>
+<p>التطبيق غير موجّه للأطفال ولا يجمع بيانات من أي مستخدم.</p>
+
+<h2>التغييرات</h2>
+<p>أي تعديل على هذه السياسة يُنشر في هذه الصفحة.</p>
+
+<hr>
+<h2 class="ltr">Privacy Policy (English)</h2>
+<p class="ltr">File Manager Pro is an Android file manager that runs entirely on your device. It has no backend server.</p>
+<p class="ltr"><strong>What we collect:</strong> nothing. No personal data is collected, transmitted to the developer, or shared. No ads, no analytics, no tracking.</p>
+<p class="ltr"><strong>Where your data lives:</strong> files, app settings, the encrypted vault and app backups stay on your phone.</p>
+<p class="ltr"><strong>Google user data:</strong> if you connect a Google Drive account, the app requests Drive access to list, upload, download, copy, move and delete the files you choose inside the app. That permission is used only for those actions. The token is stored encrypted on the device and can be revoked at any time from inside the app. Google user data is never shared with third parties, never used for advertising, and never used to train models.</p>
+<p class="ltr">Our use of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+<p class="ltr"><strong>Your own servers:</strong> for WebDAV or FTP, the app connects only to the address you enter, and stores the credentials encrypted on the device.</p>
+<p class="ltr"><strong>Deleting data:</strong> uninstalling the app or clearing its data removes everything it stored. To revoke Google access, disconnect the account in the app or remove access from your Google Account permissions page.</p>
+<p class="ltr"><strong>Contact:</strong> mohamedfatouh18@gmail.com</p>
+</body>
+</html>
