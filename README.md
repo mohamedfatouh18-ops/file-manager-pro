@@ -23,6 +23,7 @@ The version number is the same in `app/build.gradle.kts`, in the Settings screen
 - Round orange floating button that creates a folder or a text file.
 - Overflow menu: Select all, Properties, View options, Filter, Folder options, Operations.
 - Dual pane on wide screens or on demand, with breadcrumbs and lifecycle-aware refresh.
+- Back walks up one step: drawer, then nested screen, then search, selection, trash and parent folder; the app only exits at the internal-storage root.
 
 ## Settings
 
