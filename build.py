@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Extract File Manager Pro sources from *.txt into project/"""
+"""Extract File Manager Pro sources from source/project.txt into project/
+
+The text file is the only source of truth: every Android source file lives there
+in one fenced block, and nothing is patched or overwritten afterwards.
+"""
 import re, sys, glob, os, shutil
 
 OUT = "project"
+
 
 def extract(text):
     lines = text.replace("\r", "").split("\n")
@@ -27,6 +32,7 @@ def extract(text):
         i += 1
     return files
 
+
 files = {}
 for p in sorted(glob.glob("source/*.txt") + glob.glob("*.txt")):
     with open(p, encoding="utf-8-sig") as f:
@@ -42,4 +48,4 @@ for path, body in files.items():
     with open(dst, "w", encoding="utf-8") as f:
         f.write(body)
 
-print(f"✓ {len(files)} files written to {OUT} (Solid Explorer UI v2.2)")
+print(f"✓ {len(files)} files written to {OUT} (File Manager Pro 2.3.0)")
