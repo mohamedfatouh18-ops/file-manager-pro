@@ -1,29 +1,63 @@
 name: Build APK
+
 on:
   push:
-    paths: ['**.txt', 'build.py', '.github/workflows/build.yml']
+    paths:
+      - "source/**"
+      - "build.py"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
+
+concurrency:
+  group: file-manager-pro-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   build:
+    name: Test and build 2.3.0 APKs
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - run: python3 build.py
-      - name: Download semantic model
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Guard against source overrides
         run: |
-          D=project/app/src/main/assets/minilm
-          B=https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main
-          mkdir -p $D
-          curl -fL -o $D/model.onnx $B/onnx/model_quantized.onnx
-          curl -fL -o $D/tokenizer.json $B/tokenizer.json
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.11.1' }
-      - run: gradle assembleDebug
-        working-directory: project
-      - uses: actions/upload-artifact@v4
+          if grep -q "OVERRIDES" build.py; then
+            echo "build.py must only extract source/project.txt"
+            exit 1
+          fi
+
+      - name: Generate Android project
+        run: python3 build.py
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
-          name: app-debug
-          retention-days: 3
-          path: project/app/build/outputs/apk/debug/*.apk
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Run unit tests
+        working-directory: project
+        run: gradle --no-daemon testLegacyDebugUnitTest testModernDebugUnitTest
+
+      - name: Build APKs
+        working-directory: project
+        run: gradle --no-daemon assembleLegacyDebug assembleModernDebug
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: file-manager-pro-2.3.0-apks
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            project/app/build/outputs/apk/**/*.apk
