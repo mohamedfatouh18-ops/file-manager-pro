@@ -15,11 +15,11 @@ The version number is the same in `app/build.gradle.kts`, in the Settings screen
 ## Look
 
 - Dark by default, near-black background and dark surfaces, with a selectable accent colour.
-- Header with the current title, a subtitle such as "30 مجلد، 3 ملف", a hamburger, search and an overflow menu.
+- Header with the menu button on the left, the title and a subtitle such as "30 مجلد، 3 ملف" beside it, and search and the overflow menu on the right.
 - A tab-style location label under the header ("التخزين الداخلي", or the current folder), with the breadcrumb trail underneath it.
 - Dense list rows: a filled accent-coloured folder tile or a coloured file icon, the name, "12 عنصر" or the file size, and the Arabic date on the far right.
 - Grid view as an alternative, two columns or more depending on the width.
-- Navigation drawer with collapsible groups: Storage (internal memory with a usage bar and free/total space), quick places, collections (Recent, Photos, Music, Video, Documents, Applications, Trash), and tools (SD/USB, storage analyzer, AI tools, vault, settings).
+- Navigation drawer on the left, like Solid Explorer, with Arabic right-to-left contents, and collapsible groups: Storage (internal memory with a usage bar and free/total space), quick places, collections (Recent, Photos, Music, Video, Documents, Applications, Trash), and tools (SD/USB, storage analyzer, AI tools, vault, settings).
 - Round orange floating button that creates a folder or a text file.
 - Overflow menu: Select all, Properties, View options, Filter, Folder options, Operations.
 - Dual pane on wide screens or on demand, with breadcrumbs and lifecycle-aware refresh.
@@ -47,6 +47,8 @@ Every item below is stored through `SettingsRepository` and takes effect immedia
 | Trash retention | 7, 14, 30 or 90 days |
 | Confirm before permanent delete | On or off |
 
+Row menu actions, per item: open in the app, open with another app, share, properties, rename, create a folder or text file inside a folder, pin or unpin a folder, compress to ZIP, extract a ZIP, move to the vault, move to the trash, and install for an APK.
+
 The Settings screen also exposes the two maintenance actions that already existed: clearing the search index and emptying the trash.
 
 ## Features
@@ -54,11 +56,19 @@ The Settings screen also exposes the two maintenance actions that already existe
 - Solid Explorer style browser: single pane on phones, dual pane on wide screens or on demand, breadcrumb path, back and home, sort, search in the current folder, multi-select with copy, cut, paste, trash, permanent delete, rename, properties, open-with, share and move-to-vault.
 - Collections filter the list by kind: recent files, photos, music, video, documents, applications, plus the trash.
 - SD card and USB OTG folders through the Storage Access Framework, with persisted access.
-- ZIP creation and extraction. Extraction rejects entries that escape the destination folder (including sibling folders whose name starts with the destination name), caps the entry count and the uncompressed size, and removes everything it wrote when it aborts.
+- ZIP creation and extraction from the UI: compress the selected items into a zip beside them, or a single item from its row menu; extract a zip into a new folder beside it, from its row menu or by tapping it. Both show a progress dialog with a running file count. Extraction rejects entries that escape the destination folder (including sibling folders whose name starts with the destination name), caps the entry count and the uncompressed size, cleans up everything it wrote when it aborts, and explains any refusal in plain Arabic instead of failing silently.
 - Encrypted private vault: AES-256-GCM per file, key derived from the PIN with PBKDF2 (250k iterations, random per-vault salt). Move files in from the file list or import through the system picker, restore them out, delete them.
-- Storage analysis: usage bar, large and junk files, empty folders, and byte-identical duplicate images found by SHA-256.
-- Local file index in SQLite with background indexing through WorkManager.
-- Open-with and share through the app's FileProvider.
+- Storage analysis you can act on: one plain sentence explains the screen; results are grouped into large files, duplicate images, duplicate files, old files, empty folders and app leftovers, each with a count, a total size and a line saying what it means; every item shows its name, size and folder with a checkbox and a jump to that folder; the selection adds up in items and megabytes; scans show progress, can be stopped, run off the main thread, and nothing is deleted without a confirmation that says it moves to the trash and can be restored.
+- Local file index in SQLite with background indexing through WorkManager; its count, a rebuild button and a clear button live in Settings under tools.
+- Open-with and share through the app's FileProvider, from the row menu and from the viewer.
+- Copy and move with a progress dialog that can be cancelled, and a real choice when the target already has the same name: replace, keep both, or skip.
+- Pinned folders at the top of the drawer, added and removed from a folder's row menu.
+- Install an APK from inside the app: tapping an APK offers install, and the unknown-sources screen opens if the app is not allowed to install yet.
+- Trash that restores, with the retention setting applied when files are moved in.
+- In-app image viewer: full screen, pinch to zoom, pan while zoomed, swipe between the images of the current folder, share or open in another app from the top bar.
+- In-app video player with the standard media controls; playing a video no longer leaves the app unless you ask it to.
+- Search from the header covers the current folder and the SQLite index of the whole storage, and results from other folders show their folder under the name.
+- Real icons: thumbnails for images and videos in both list and grid, the installed application icon and label for APK files, and distinct type icons for pdf, office documents, archives, audio, text, code and unknown files.
 
 ## Vault details
 
@@ -68,16 +78,9 @@ The Settings screen also exposes the two maintenance actions that already existe
 - Changing the PIN re-encrypts every item and restores the originals if any step fails.
 - Folders are not moved into the vault; a folder selected for the vault is skipped and the app says so.
 
-## What does not work without Google services
+## No Google services needed
 
-The app itself runs without Google Play services: browsing, the vault, ZIP, storage analysis, the SQLite index, the drawer and every setting work.
-
-Two tools depend on ML Kit and need Google Play services on the device:
-
-- **Translation** (English to Arabic and back).
-- **OCR** (Latin script text recognition). Arabic OCR is not supported at all, with or without Play services.
-
-On a Huawei phone with no Google services and no working microG these two screens will fail with an error message rather than crash. Everything else is unaffected.
+The app has no Google Play services dependency and no bundled ML models. Translation and OCR were removed completely, along with the ML Kit libraries and the coroutines bridge they needed, so nothing in the app phones home for a model and nothing fails on a phone without Google services. Every screen, including the in-app image viewer and video player, works on a Huawei phone with no Google services and no microG.
 
 ## Build
 
@@ -102,6 +105,13 @@ JVM unit tests, no device needed:
 - `VaultCryptoTest`: encrypt and decrypt round trip, tamper detection, wrong key, legacy plaintext migration, and re-encryption after a PIN change.
 
 What the tests do not cover: anything that needs an Android `Context`, such as `VaultManager` reading preferences, the document picker, and every Compose screen. Those are exercised only by installing the APK.
+
+## What the app asks of the system
+
+- All-files access, because a file manager needs it.
+- Permission to request package installs, only so tapping an APK can open the system installer. The app itself never installs anything silently.
+- Storage Access Framework access only for folders the user picks for SD card or USB.
+- No network permission is used by any feature; there is no analytics and no model download.
 
 ## Security notes
 
